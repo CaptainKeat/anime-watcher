@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QProgressBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QMessageBox, QProgressBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
 from .controller import ControllerNavigation
@@ -23,6 +23,12 @@ from .media_quality import probe_video_size
 
 def size_text(size):
     return f'{size / (1024**3):.1f} GB' if size >= 1024**3 else f'{size / 1024**2:.1f} MB'
+
+
+def _portable_revision(db):
+    # total_changes covers this connection, data_version covers other writers.
+    return (db.path, db.connection.total_changes,
+            db.connection.execute('PRAGMA data_version').fetchone()[0])
 
 
 def phone_diagnostics(address, port):
@@ -40,7 +46,8 @@ def phone_diagnostics(address, port):
 
 class ExperienceUi:
     def _experience_init(self):
-        self._portable_worker=None; self._portable_changes=None; self._portable_close_done=False
+        self._portable_worker=None; self._portable_changes=None; self._portable_closing=False
+        self._portable_close_failed=False
         self._portable_message=''; self._watch_snapshot=None; self._watch_candidate=None; self._watch_key=None; self._watch_worker=False
         self._quality_worker=False; self._storage_busy=False; self._storage_dialog=None
         self._experience_timer=QTimer(self); self._experience_timer.setInterval(15000)
@@ -61,6 +68,8 @@ class ExperienceUi:
     def _add_library_filters(self,outer):
         self._library_render=None; self.library_filters={}
         saved=self.db.setting('library_filters',{}); saved=saved if isinstance(saved,dict) else {}
+        self._library_filter_panel=QWidget(); self._library_filter_panel.setObjectName('libraryFiltersPanel')
+        panel_layout=QVBoxLayout(self._library_filter_panel); panel_layout.setContentsMargins(0,0,0,0)
         grid=QGridLayout(); grid.setHorizontalSpacing(12)
         for column,(key,label,values) in enumerate([
             ('sort','Sort',['Title','Year','Recently added','Last watched']),
@@ -76,11 +85,21 @@ class ExperienceUi:
         favorite=QCheckBox('Favorites'); favorite.setChecked(bool(saved.get('favorite'))); favorite.setObjectName('libraryFavoritesFilter')
         favorite.toggled.connect(self._library_filters_changed); self.library_filters['favorite']=favorite; grid.addWidget(favorite,0,5)
         scan=QPushButton('Check qualities'); scan.setObjectName('checkLibraryQualities'); scan.clicked.connect(self._check_library_qualities); grid.addWidget(scan,1,5)
-        outer.addLayout(grid)
+        panel_layout.addLayout(grid); outer.addWidget(self._library_filter_panel)
+        self._library_filter_panel.hide()
+        self._library_filter_button.toggled.connect(self._library_filter_panel.setVisible)
+        self._update_library_filter_button()
+
+    def _update_library_filter_button(self):
+        defaults={'sort':'Title','state':'All','language':'All','quality':'Any','year':'All','favorite':False}
+        count=sum((widget.isChecked() if key=='favorite' else widget.currentText())!=defaults[key]
+                  for key,widget in self.library_filters.items())
+        self._library_filter_button.setText(f'Filters ({count})' if count else 'Filters')
 
     def _library_filters_changed(self,*_):
         values={key:(widget.isChecked() if key=='favorite' else widget.currentText()) for key,widget in self.library_filters.items()}
         self.db.set_setting('library_filters',values)
+        self._update_library_filter_button()
         if callable(self._library_render): self._library_render(self._library_search.text())
 
     def _filtered_library(self,text,category):
@@ -147,17 +166,36 @@ class ExperienceUi:
         if root != self.library_root:
             if self._experience_busy(): return False
             self._rebase_portable_root(root)
-        changes=(self.db.path,self.db.connection.total_changes,self.db.connection.execute('PRAGMA data_version').fetchone()[0])
+        changes=_portable_revision(self.db)
         if not force and changes==self._portable_changes: return False
         profile_id=self.profile_manager.active.id; key=self.db.path; self._portable_worker=key
         self._portable_message='Syncing a verified portable snapshot…'; self._refresh_portable_status()
-        def complete(updated):
-            self.profile_manager.attach_portable(updated,profile_id); self._portable_worker=None
-            if self.db.path==key: self._portable_changes=changes; self._portable_message='Portable snapshot synced. Safely eject the drive after closing the app.'; self._refresh_portable_status()
-            if getattr(self,'_portable_closing',False): self._portable_close_done=True; QTimer.singleShot(0,self.close)
         def failed(error):
-            self._portable_worker=None; self._portable_message=f'Portable sync paused: {error}'; self._refresh_portable_status()
-            if getattr(self,'_portable_closing',False): self._portable_close_done=True; QTimer.singleShot(0,self.close)
+            self._portable_worker=None
+            self._portable_changes=None
+            self._portable_message=f'Portable changes not synced. {error}'
+            self._refresh_portable_status()
+            if getattr(self,'_portable_closing',False):
+                self._portable_close_failed=True
+                QTimer.singleShot(0,self.close)
+        def complete(updated):
+            self._portable_worker=None
+            try:
+                self.profile_manager.attach_portable(updated,profile_id)
+            except (OSError, ValueError) as exc:
+                return failed(str(exc))
+            closing=getattr(self,'_portable_closing',False)
+            if self.db.path==key:
+                self._portable_changes=changes
+                pending=changes != _portable_revision(self.db)
+                self._portable_message=('Newer local changes are waiting to sync.' if pending else
+                                        'Portable snapshot synced. Safely eject the drive after closing the app.')
+                self._refresh_portable_status()
+                # The snapshot may predate the last playback or phone progress save.
+                if closing and pending and self._sync_portable(force=True,record=updated):
+                    return
+            if closing:
+                QTimer.singleShot(0,self.close)
         self._experience_work(sync_portable,complete,failed,key,root,record,self.profile_manager.active.name)
         return True
 
@@ -197,7 +235,10 @@ class ExperienceUi:
             self.db=LibraryDatabase(destination); self.library_root=Path(folder); self._portable_changes=None
             self.profile_status.setText('Profile: '+name); self.sidebar_status.setText(folder); self._portable_message='Portable profile loaded; organization and watch progress are ready.'
             self._apply_controller_mode(); self.show_library()
-        def failed(error): self._portable_worker=None; self._portable_message='Could not open portable library: '+error; self._refresh_portable_status()
+            if self._portable_closing: QTimer.singleShot(0,self.close)
+        def failed(error):
+            self._portable_worker=None; self._portable_message='Could not open portable library: '+error; self._refresh_portable_status()
+            if self._portable_closing: QTimer.singleShot(0,self.close)
         self._experience_work(load_portable,complete,failed,folder,select.currentData(),destination,self.data_root/'portable-artwork'/identity)
 
     def _detach_portable(self):
@@ -205,14 +246,22 @@ class ExperienceUi:
         self.profile_manager.attach_portable(None); self._portable_message='Using the local copy. The portable snapshot remains on the drive.'; self._refresh_portable_status()
 
     def _experience_can_close(self):
-        if self._portable_worker: self._portable_closing=True; QTimer.singleShot(250,self.close); return False
-        if not self._portable_close_done and self.profile_manager.portable():
-            self._portable_closing=True
-            if self._sync_portable(force=True): return False
+        self._portable_closing=True
+        if self._portable_worker: return False
+        failed=getattr(self,'_portable_close_failed',False)
+        if failed or (self.profile_manager.portable() and self._portable_changes != _portable_revision(self.db)):
+            if not failed and self._sync_portable(force=True): return False
+            self._portable_close_failed=False
+            answer=QMessageBox.question(self,'Portable changes not synced',
+                f'{self._portable_message}\n\nClose with the latest progress saved only on this computer?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                self._portable_closing=False
+                return False
         self._experience_timer.stop(); self.controller.timer.stop(); return True
 
     def _experience_tick(self):
-        if self._closing: return
+        if self._closing or self._portable_closing: return
         self._sync_portable()
         if self._watch_worker or self._experience_busy() or self._portable_worker or not self.library_root or not self.db.setting('watch_library',True): return
         key=(self.db.path,self.library_root)

@@ -9,6 +9,19 @@ def job(number, start=None, cancel=None):
 
 
 class DownloadQueueTests(unittest.TestCase):
+    def test_serial_provider_waits_without_blocking_other_transfers(self):
+        queue = DownloadQueue(limit=3)
+        first, second, third, unrelated = [job(i) for i in range(4)]
+        for item in (first, second, third):
+            item.exclusive_group = "serial"
+        queue.add_many([first, second, third, unrelated])
+        self.assertEqual([j.status for j in queue.jobs.values()], ["Connecting", "Queued", "Queued", "Connecting"])
+        queue.update(first.id, status="Verifying")
+        second.start.assert_called_once()
+        third.start.assert_not_called()
+        queue.finish(second.id, "Failed", "Detached")
+        third.start.assert_called_once()
+
     def test_retry_preserves_identity_resets_progress_and_waits_behind_older_jobs(self):
         queue=DownloadQueue(limit=1);first=queue.add(job(1));second=queue.add(job(2));third=queue.add(job(3))
         first.received=first.total=100;first.diagnostics={'attempt':4}

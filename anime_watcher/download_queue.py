@@ -38,6 +38,7 @@ class DownloadJob:
     artwork: dict = field(default_factory=dict)
     attempt_history: list = field(default_factory=list)
     wco_attempt: int = 1
+    exclusive_group: str | None = None
     _samples: deque = field(default_factory=deque, repr=False)
 
     @property
@@ -174,16 +175,22 @@ class DownloadQueue(QObject):
         self._pumping = True
         try:
             for job in list(self.jobs.values()):
+                if job.status != "Queued":
+                    continue
                 # Verification can overlap the next transfer, with backpressure
                 # to keep a slow disk from building an unbounded import backlog.
                 if self.transfer_count >= self.limit or self.verifying_count >= 2:
                     break
-                if job.status == "Queued":
-                    self.update(job.id, status="Connecting", detail="Connecting…")
-                    try:
-                        job.start()
-                    except Exception as exc:
-                        self.finish(job.id, "Failed", str(exc))
+                # A serial provider should leave the remaining slots available to other sources.
+                if job.exclusive_group and any(other.active and other.status != "Verifying"
+                                               and other.exclusive_group == job.exclusive_group
+                                               for other in self.jobs.values()):
+                    continue
+                self.update(job.id, status="Connecting", detail="Connecting…")
+                try:
+                    job.start()
+                except Exception as exc:
+                    self.finish(job.id, "Failed", str(exc))
         finally:
             self._pumping = False
 

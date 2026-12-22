@@ -55,6 +55,9 @@ def release_payload(version="1.2.0", digest="a" * 64, size=10):
 
 
 class UpdaterTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("anime_watcher.updater.UPDATE_CHANNEL", "stable"))
+
     def test_versions_are_strict_and_compared_numerically(self):
         self.assertEqual(version_tuple("v1.10.2"), (1, 10, 2))
         self.assertTrue(is_newer_version("1.10.0", "1.9.9"))

@@ -33,6 +33,7 @@ Anime Watcher is a private, local-first Windows anime library organizer and Qt-p
 - Supports multiple local profiles, each with separate library settings, progress, preferences, and integrations; the original database remains the Default profile.
 - **Schedule** opens with **Current airings**, showing this week's confirmed episode releases across anime, including shows outside your library. Switch between Week/Month, filter by show, select a day for episode details, and open AniList pages. **My library** shows linked shows; saved schedules remain available offline and notifications are under **Recent activity**. Optional AniList linking also syncs completed episode progress and list status/score. AniList does not publish dub air dates, so Dub notifications come from newly discovered local Dub files rather than guessed schedules.
 - Refreshes posters, official names, and synopsis details after an anime is renamed.
+- Keeps series descriptions collapsed until **Show description** is clicked; expanded summaries scroll within a compact panel so episodes remain accessible.
 - Moves deleted episodes to the Windows Recycle Bin after confirmation.
 - Searches user-supplied public catalog pages and opens episode pages in your browser.
 - Imports local files/folders and downloads user-authorized direct media URLs before organizing them.
@@ -42,7 +43,7 @@ To merge a separately named season, open that anime and click **Move episodes…
 Choose the existing destination anime, set the season, and click **Move episodes**.
 All files start selected; use the source-season filter or checkboxes for a smaller
 batch. Episode numbers stay the same unless **Renumber episodes** is checked.
-The **Files** page also has checkboxes, **Select shown**, and **Move selected**.
+The **Files** page groups compact filename rows by series, with episode/version/format details and an **Actions** menu for **Move to series**, **Fix details**, and **Delete**. Its **Filters** button reveals library-tab/version filters and **Show full paths**; filenames stay visible and full paths are available as tooltips. Checkboxes, **Select shown**, and **Move selected** support bulk moves. The selection summary counts selected files hidden by filters; **Clear selection** clears all selections, including hidden ones.
 The preview checks all destination slots and companion files before enabling the
 move. Conflicts preserve existing files; failed batches roll back together.
 
@@ -69,7 +70,7 @@ two minutes release their slot so other jobs can continue. **Retry** resets the
 existing download entry and retains its attempt history. It uses the original profile and
 requires that profile's permission checkbox. Local `download-queue.json` snapshots
 record public episode pages, statuses, and quality choices for troubleshooting;
-temporary media URLs and browser cookies are excluded.
+temporary media URLs are excluded.
 
 For a full season, select a season and the **Sub** or **Dub** tab, then click
 **Download season**. For a smaller batch, tick episode checkboxes or use **Select
@@ -114,7 +115,9 @@ When Qt cannot decode the selected video, its preview stops before the player ca
 replace it with an error clip. The selected source is retained for the download;
 FFprobe still checks its actual resolution before library import.
 
-Use **Downloads → Download a YouTube video**: paste a video or Shorts link, choose
+**Downloads → Find videos** has separate **Catalog**, **YouTube**, and **Direct link** views, with the last view remembered for this profile. Catalog search appears above poster/year result cards and expandable Sub/Dub episode lists. **Source settings** reveals the source URL and connection controls; **Download settings** reveals the simultaneous-download limit. YouTube's **Library destination** reveals series and episode overrides while automatic matching remains the default. Selecting a direct-media search result opens Direct link.
+
+Use **Downloads → Find videos → YouTube**: paste a video or Shorts link, choose
 Best available or a resolution limit, confirm download permission, and click
 **Add YouTube video to Downloads**. The arrow animation confirms the addition while
 you stay on **Find videos**, and the link field clears so you can add another video.
@@ -125,23 +128,32 @@ uses a separate folder under the app's Downloads directory; failed or cancelled
 partial files are retained there. Playlist parameters on a video link are ignored;
 channel links and live/upcoming broadcasts are not downloaded through the single-video field.
 
+Choose publicly available videos you have permission to save. Protected streams are unsupported.
+
 Use **Preview playlist** for a public YouTube playlist. Review available titles,
 select videos, choose a series, season, first video number, and quality, then queue
 them in playlist order. Unavailable, private, live, and repeated entries are skipped.
 The preview lists up to 500 entries; it does not download videos.
 
-**Library** has separate **Anime** and **YouTube** tabs. New YouTube download
-series use the YouTube tab and wide 16:9 thumbnails. In **Import**, check **These
-are YouTube videos** before choosing files or a folder. Existing series retain
-their chosen tab when you add more videos.
+**Library** has separate **Anime**, **YouTube**, **Movies**, and **TV Shows** tabs.
+Choose **Library tab** in Import and review the selection before importing.
+New YouTube download series use the YouTube tab and wide 16:9 thumbnails.
+Existing series retain their chosen tab when adding files with the default Anime selection.
 
-To move an existing show between tabs, open it in Library and click **Move to
-YouTube** or **Move to Anime**. This moves the whole series between the tabs;
+To move an existing item between tabs, open it in Library, choose **Move episodes…** (or **Move files…** for a movie), and change **Library tab** in the dialog. Keep the destination series and episode slots unchanged to change only its tab. The selected tab applies to the entire destination series.
+This moves the whole item between the tabs;
 files, episode versions, details, and watch progress stay in place. Search and
-**Refresh library** work across both tabs and remember each series's category.
+**Refresh library** work across all four tabs and remember each item's category.
 When saved YouTube source information is available, moving to YouTube restores
 its original thumbnail and description; **Grab YouTube thumbnail** can fetch it
 again later.
+
+**Grab details and thumbnail** uses the selected library category. Movies receive
+posters, descriptions, and release years from Wikipedia; TV shows use TVmaze.
+Details pages link to the source. New imports also fetch these details automatically.
+When films share a title, include a release year such as `Dune (2021)` to select
+the intended movie. Anime keeps its existing providers, and AniList syncing and
+anime schedules apply only to the Anime category.
 
 Each episode's play button has a watch-progress bar beneath it, with the percentage
 and saved playback time. Completed episodes use green bars. When an episode has
@@ -176,20 +188,14 @@ builds. Install the project requirements for source runs. A supported local
 current YouTube extraction; the app detects these on PATH. FFmpeg enables separate
 video/audio streams and higher resolutions; without it, the app requests a combined
 video/audio file, which may have fewer quality options. Resolution choices are
-maximums: the available source can be lower. No browser cookies are read or stored.
+maximums. The available source can be lower.
 
 ## Install on Windows
 
 1. Open the repository's **Releases** page and download the current `Anime-Watcher-vX.Y.Z-Windows.zip`.
-2. Install FFmpeg for timeline previews:
-
-   ```powershell
-   winget install Gyan.FFmpeg
-   ```
-
-3. Extract the entire ZIP. Do not run the executable from inside the ZIP.
-4. Open the extracted `Anime Watcher` folder and run `Anime Watcher.exe`.
-5. Open **Settings**, choose your anime library folder, save, and refresh the library.
+2. Extract the entire ZIP. The Windows package includes FFmpeg and FFprobe.
+3. Open the extracted `Anime Watcher` folder and run `Anime Watcher.exe`.
+4. Open **Settings**, choose an existing library folder, and select **Save & rescan**.
 
 The library location starts empty. Anime Watcher does not create or scan a drive until you choose a folder.
 
@@ -232,7 +238,7 @@ then be installed from Settings.
 2. Connect the Ally to your iPhone hotspot, or use the same home network. The computer can use Ethernet while the phone uses Wi-Fi.
 3. Open **Settings → Phone access** and enable sharing for this session.
 4. Scan the QR code with the iPhone Camera and open it in Safari. If reopening from a Home Screen icon asks you to pair again, enter the pairing code displayed on the Ally.
-5. Browse Anime or YouTube, choose a season and version, and play. Progress is saved to the same profile on the Ally. Safari's **Share → Add to Home Screen** adds an app icon.
+5. Browse Anime, Movies, TV Shows, or YouTube, choose a season and version where applicable, and play. Progress is saved to the same profile on the Ally. Safari's **Share → Add to Home Screen** adds an app icon.
 
 Phone access detects the computer's active Ethernet and Wi-Fi addresses, labels the connection type, and hides recognized virtual adapters such as WSL. A physical phone-hotspot connection takes priority; otherwise Ethernet appears first. If the page cannot connect, try another address in the Settings selector. The packaged app includes **Allow phone through Windows Firewall**; clicking it requests Windows administrator permission to allow only this application's current TCP port from the local subnet, including hotspot connections. The app keeps Windows awake during phone playback; manually putting the Ally to sleep still disconnects it.
 
@@ -250,7 +256,8 @@ Windows releases include the pinned FFmpeg/FFprobe tools prepared by `setup-medi
 - Runtime state is stored locally in `%APPDATA%\AnimeWatcher`. Opt-in portable mode also writes verified organization/progress/artwork snapshots inside your media folder; account credentials stay local.
 - AniList is opt-in. Its access token is protected with Windows DPAPI for the current Windows account and is never stored as plain text.
 - The repository excludes video extensions, databases, downloads, caches, posters, build output, cookies, and environment files.
-- Metadata lookup sends only an anime title to supported public metadata services.
+- Release audits reject runtime/cache folders, database sidecars, exported credentials, and encrypted Windows data in public source and packaged files.
+- Metadata lookup sends only the library item's title to supported public metadata services. Movie/TV posters remain in the local cache and are excluded from releases.
 - Imported subtitle files stay beside their episode. Automatic transcription runs locally; only the optional Whisper model itself is downloaded.
 - The bundled libass runtime renders subtitle pixels into the same Qt graphics scene as the video. It does not create a second native playback or overlay window.
 
@@ -349,7 +356,7 @@ Windows previews and local server checks cannot verify those devices.
 Open a series to mark it **Favorite** and choose **Plan to watch**, **Watching**,
 **Completed**, or **On hold**. **Automatic** infers the state from saved progress.
 Completed and On hold shows are omitted from Up next without changing episode
-history. Library filters combine favorites, status, release year, Sub/Dub, and verified
+history. Click **Filters** in Library to show sorting, favorites, status, release year, Sub/Dub, and verified
 resolution, with sorting by title, year, recently added, or last watched. Existing
 series get their migration date when an original added date is unavailable.
 **Check qualities** measures actual local videos in the background. A file that
@@ -398,4 +405,8 @@ Duplicate files are never overwritten. Exact duplicates are reported, and confli
 
 ## Project status
 
-Version 1.1.24 fixes Phone access and portable-library support for cached YouTube thumbnails. It includes portable profiles, controller navigation, library filters and favorites, storage review, automatic folder monitoring, phone diagnostics, season download summaries, and custom intro/outro markers. Future work is listed under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+Version 1.1.33 improves playback recovery, episode matching and account isolation. See the [changelog](CHANGELOG.md) for the complete list.
+
+Use **Settings → Library → Save & rescan** with an existing folder. Review the video count before switching folders. The app keeps a recovery snapshot for each folder so you can return to it with your prior progress. A switch leaves the media files in place. If the folder is on a disconnected drive, reconnect it first. The portable library prompt warns when the latest progress is still only on this computer.
+
+When an update succeeds, Anime Watcher verifies the active version on startup and keeps the latest managed rollback. Backups it cannot identify or that you modified are preserved.

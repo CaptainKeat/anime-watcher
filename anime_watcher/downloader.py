@@ -8,7 +8,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable
 
-from .organizer import VIDEO_EXTENSIONS, organize_file
+from .media_quality import probe_video_size
+from .organizer import VIDEO_EXTENSIONS, move_exclusive, organize_file
 
 
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
@@ -310,7 +311,7 @@ def download_authorized_file(url: str, download_dir: str | Path, library_root: s
         temp = target_dir / f"{name}.part"
         total = int(response.headers.get("Content-Length") or 0)
         received = 0
-        with temp.open("wb") as output:
+        with temp.open("xb") as output:
             while True:
                 check_cancel()
                 chunk = response.read(1024 * 1024)
@@ -323,7 +324,13 @@ def download_authorized_file(url: str, download_dir: str | Path, library_root: s
         check_cancel()
         if total and received != total:
             raise RuntimeError("The download ended early. The partial file remains in Downloads.")
+        if not received:
+            raise ValueError("The server returned an empty file. Check the link and retry.")
+        width, height = probe_video_size(temp)
+        check_cancel()
+        if not width or not height:
+            raise ValueError("No video stream could be verified. The file remains in Downloads. Check the link and retry.")
         completed = target_dir / name
-        temp.replace(completed)
+        move_exclusive(temp, completed)
     check_cancel()
     return organize_file(completed, library_root)

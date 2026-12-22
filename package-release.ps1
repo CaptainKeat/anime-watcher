@@ -6,6 +6,9 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $VersionSource = Get-Content -LiteralPath (Join-Path $ProjectRoot "anime_watcher\__init__.py") -Raw
+if ($VersionSource -notmatch '(?m)^UPDATE_CHANNEL\s*=\s*"stable"\s*$') {
+    throw "Only the stable checkout may create a public Windows release."
+}
 $VersionMatch = [regex]::Match($VersionSource, '__version__\s*=\s*"(\d+\.\d+\.\d+)"')
 if (-not $VersionMatch.Success) {
     throw "anime_watcher/__init__.py does not contain a semantic __version__."

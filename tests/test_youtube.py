@@ -1,6 +1,5 @@
 import tempfile
 import json
-import shutil
 import threading
 import unittest
 from email.message import Message
@@ -103,6 +102,11 @@ class YouTubeTests(unittest.TestCase):
                 (job / "intermediate.mp4.part").write_bytes(b"partial")
                 if mode == "failure":
                     raise RuntimeError("Network unavailable")
+                if mode == "drm":
+                    test.options['logger'].warning('This video is drm protected and only images are available for download.')
+                    raise RuntimeError('Requested format is not available')
+                if mode == "some_drm":
+                    test.options['logger'].warning('Some formats have been skipped as they are DRM protected.')
                 if mode == "cancel":
                     cancel.set()
                 test.options["progress_hooks"][0]({"status": "downloading", "downloaded_bytes": 8, "total_bytes": 16})
@@ -127,9 +131,50 @@ class YouTubeTests(unittest.TestCase):
             self.assertEqual(result.destination.parent.parent.name, "Test video S02E15")
             self.assertTrue(any(row[:2] == (8, 16) for row in updates))
             self.assertIn("[height<=720]", self.options["format"])
-            self.assertNotIn("cookiefile", self.options)
             self.assertTrue(self.options["noplaylist"])
             self.assertEqual(len(list((root / "library").rglob("*.mp4"))), 1)
+
+    def test_public_playlist_review_only_returns_available_canonical_links(self):
+        from anime_watcher.youtube import preview_youtube_playlist
+
+        playlist = 'https://www.youtube.com/playlist?list=PLabcdefghijk'
+        entries = [
+            dict(id='BaW_jenozKc', title='First', availability='public', url='https://example.org/ignored'),
+            dict(id='abcdefghijk', title='Unavailable', availability='private'),
+            dict(id='lmnopqrstuv', title='Unavailable', availability='subscriber_only'),
+            dict(id='YE7VzlLtp-4', title='Second', availability='public'),
+        ]
+        with patch('yt_dlp.YoutubeDL') as provider:
+            reader = provider.return_value.__enter__.return_value
+            reader.extract_info.return_value = dict(_type='playlist', title='Example', entries=entries)
+            preview = preview_youtube_playlist(URL + '&list=PLabcdefghijk&index=2')
+        reader.extract_info.assert_called_once_with(playlist, download=False)
+        self.assertEqual(preview['skipped'], 2)
+        self.assertEqual(preview['videos'], [
+            dict(title='First', url=URL),
+            dict(title='Second', url='https://www.youtube.com/watch?v=YE7VzlLtp-4'),
+        ])
+
+    def test_unavailable_video_hides_provider_diagnostics_and_imports_nothing(self):
+        with tempfile.TemporaryDirectory() as temp, patch('yt_dlp.YoutubeDL') as provider:
+            root = Path(temp)
+            reader = provider.return_value.__enter__.return_value
+            reader.extract_info.side_effect = RuntimeError('Video unavailable. Diagnostic: fixture-provider-details')
+            with self.assertRaises(RuntimeError) as error:
+                download_youtube_video(URL, root / 'downloads', root / 'library')
+            self.assertNotIn('fixture-provider-details', str(error.exception))
+            self.assertIn('public YouTube video', str(error.exception))
+            self.assertFalse((root / 'library').exists())
+
+    def test_drm_only_failure_is_clear_but_partial_drm_does_not_block_available_formats(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch('yt_dlp.YoutubeDL', self.fake_downloader('drm')), self.assertRaisesRegex(RuntimeError, 'DRM protected') as error:
+                download_youtube_video(URL, root/'downloads', root/'library')
+            self.assertNotIn('Requested format', str(error.exception)); self.assertFalse((root/'library').exists())
+            with patch('yt_dlp.YoutubeDL', self.fake_downloader('some_drm')):
+                result = download_youtube_video(URL, root/'downloads', root/'library')
+            self.assertEqual(result.status, 'moved')
 
     def test_failure_and_cancellation_keep_partials_without_importing(self):
         for mode in ("failure", "cancel"):
@@ -225,7 +270,7 @@ class YouTubeTests(unittest.TestCase):
             self.assertEqual(existing.read_bytes(), b"original encode")
 
     def test_metadata_move_failure_keeps_complete_video_in_staging(self):
-        original_move = shutil.move
+        from anime_watcher.organizer import move_exclusive as original_move
 
         def fail_metadata(source, target):
             if str(source).endswith(".youtube.json"):
@@ -234,7 +279,7 @@ class YouTubeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            with patch("yt_dlp.YoutubeDL", self.fake_downloader()), patch("anime_watcher.youtube.shutil.move", side_effect=fail_metadata), self.assertRaises(OSError):
+            with patch("yt_dlp.YoutubeDL", self.fake_downloader()), patch("anime_watcher.youtube.move_exclusive", side_effect=fail_metadata), self.assertRaises(OSError):
                 download_youtube_video(URL, root / "downloads", root / "library")
             self.assertEqual(len(list((root / "library").rglob("*.mp4"))), 0)
             self.assertEqual(len(list((root / "downloads").rglob("*.mp4"))), 1)

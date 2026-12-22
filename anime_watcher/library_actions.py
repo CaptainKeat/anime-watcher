@@ -212,7 +212,9 @@ def plan_episode_version_update(db, library_root: str | Path, episode_id: int,
     source = Path(row["path"])
     if not source.is_file() or not is_within_library(source, library_root):
         raise ValueError("The episode is missing or outside the configured library.")
-    destination = episode_destination(library_root, row["series_title"], season, episode, language, source.suffix)
+    # Metadata can change the display name independently of the library folder.
+    title = db.get_series(row["series_id"])["title"]
+    destination = episode_destination(library_root, title, season, episode, language, source.suffix)
     quality = re.search(r"\[(\d{3,4}p|Source)\]", source.stem, re.I)
     if quality:
         destination = destination.with_name(f"{destination.stem} [{quality[1]}]{destination.suffix}")
@@ -230,7 +232,8 @@ def plan_episode_version_update(db, library_root: str | Path, episode_id: int,
 def update_episode_version(db, library_root: str | Path, episode_id: int,
                            season: int, episode: int, language: str) -> int:
     plan = plan_episode_version_update(db, library_root, episode_id, season, episode, language)
-    title = db.episode(episode_id)["series_title"]
+    series_id = db.episode(episode_id)["series_id"]
+    title = db.get_series(series_id)["title"]
     move_episode_bundle(plan.source, plan.destination, library_root)
     try:
         return db.relocate_episodes(title, [plan])

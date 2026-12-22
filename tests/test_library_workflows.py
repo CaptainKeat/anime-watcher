@@ -430,6 +430,7 @@ class WorkflowUiTests(unittest.TestCase):
             self.window._playlist_ready(key, dict(title='Playlist', videos=[], skipped=0)); dialog.assert_not_called()
         self.assertIsNone(self.window.playlist_request)
 
+    @patch('anime_watcher.qt_ui.UPDATE_CHANNEL', 'stable')
     def test_update_waits_for_import_without_launching_installer(self):
         self.window.import_job = (self.window.db.path, self.window.library_root); self.window.staged_app_update = Mock()
         with patch('anime_watcher.qt_ui.Worker') as worker, patch.object(self.window, '_refresh_app_update_button'):

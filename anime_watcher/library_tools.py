@@ -93,8 +93,14 @@ def backup_directory(data_root, profile_id):
     return Path(data_root) / 'backups' / profile_id
 
 
+def _folder_backup(directory, root):
+    # One verified return point per local profile and library folder.
+    key = os.path.normcase(os.path.abspath(root))
+    return directory / f'before-switch-{hashlib.sha256(key.encode()).hexdigest()}.sqlite'
+
+
 def backup_library(db, data_root, profile_id, *, kind='manual'):
-    if kind not in {'manual', 'automatic', 'before-restore', 'before-transfer'}:
+    if kind not in {'manual', 'automatic', 'before-restore', 'before-transfer', 'before-switch', 'before-rescan'}:
         raise ValueError('Invalid backup kind.')
     directory = backup_directory(data_root, profile_id); directory.mkdir(parents=True, exist_ok=True)
     if kind == 'automatic':
@@ -102,7 +108,9 @@ def backup_library(db, data_root, profile_id, *, kind='manual'):
         if any(directory.glob(day + '*-automatic-*.sqlite')):
             return None
     path = directory / (time.strftime('%Y-%m-%d_%H-%M-%S') + f'-{kind}-{uuid4().hex[:8]}.sqlite')
-    temporary = path.with_suffix('.tmp')
+    if kind == 'before-switch':
+        path = _folder_backup(directory, db.setting('library_root'))
+    temporary = path.with_suffix(f'.{uuid4().hex}.tmp')
     target = sqlite3.connect(temporary)
     try:
         db.connection.backup(target)
@@ -118,6 +126,64 @@ def backup_library(db, data_root, profile_id, *, kind='manual'):
         for old in sorted(directory.glob('*-automatic-*.sqlite'), reverse=True)[7:]:
             old.unlink()
     return path
+
+
+# Only settings keyed by local series/episode IDs belong to a particular folder.
+# Profile credentials, player controls and download options remain live.
+_FOLDER_SETTINGS = """key IN ('series_language_preferences', 'subtitle_preferences', 'subtitle_delays',
+    'anilist_list_settings', 'anilist_synced_progress') OR key GLOB 'custom_skip:*'
+    OR key GLOB 'custom_skip_episode:*'"""
+
+
+def _restore_folder_records(connection, path, candidate, profile_id):
+    source = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        source.execute('BEGIN')
+        info = _inspect_backup_connection(source, profile_id)
+        root = source.execute("SELECT value FROM settings WHERE key='library_root'").fetchone()
+        if info['kind'] != 'before-switch' or not root or Path(json.loads(root[0])) != candidate:
+            raise ValueError('Saved folder history does not match this library.')
+        for table in ('series', 'episodes', 'notifications'):
+            available = {row[1] for row in source.execute(f'PRAGMA table_info({table})')}
+            columns = [row[1] for row in connection.execute(f'PRAGMA table_info({table})')
+                       if row[1] in available and (table != 'notifications' or row[1] != 'id')]
+            names = ','.join('"' + col.replace('"', '""') + '"' for col in columns)
+            where = ' WHERE series_id IS NOT NULL' if table == 'notifications' else ''
+            rows = source.execute(f'SELECT {names} FROM {table}{where}')
+            marks = ','.join('?' for _ in columns)
+            connection.executemany(f'INSERT INTO {table}({names}) VALUES({marks})', rows)
+        connection.executemany('INSERT INTO settings(key,value) VALUES(?,?)',
+                               source.execute('SELECT key,value FROM settings WHERE ' + _FOLDER_SETTINGS))
+    finally:
+        source.close()
+
+
+def switch_library_root(db, candidate, prepared, data_root, profile_id):
+    """Archive outgoing history, then swap the index and root in one transaction."""
+    candidate = Path(candidate)
+    previous = db.setting('library_root')
+    if previous and Path(previous) == candidate:
+        raise ValueError('This library is already selected.')
+    directory = backup_directory(data_root, profile_id)
+    incoming = _folder_backup(directory, candidate)
+    if previous:
+        backup_library(db, data_root, profile_id, kind='before-switch')
+    with db.connection as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if previous != db.setting('library_root'):
+            raise ValueError('The library changed. Review the folder selection again.')
+        if not candidate.is_dir() or any(not item[0].is_file() for item in prepared[0]):
+            raise ValueError('The folder changed during review. Check the drive and try again.')
+        if previous:
+            connection.execute('DELETE FROM series')  # Cascades to episodes and series activity.
+            connection.execute('DELETE FROM settings WHERE ' + _FOLDER_SETTINGS)
+        if incoming.is_file():
+            _restore_folder_records(connection, incoming, candidate, profile_id)
+        stats = db.scan_library(candidate, prepared=prepared)
+        connection.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('library_root',?)",
+                           (json.dumps(str(candidate)),))
+        connection.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('release_notifications_initialized','true')")
+    return stats
 
 
 def inspect_backup(path, profile_id):

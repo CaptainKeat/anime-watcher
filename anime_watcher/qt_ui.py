@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 from shiboken6 import isValid
 
-from . import __version__
+from . import __version__, UPDATE_CHANNEL
 from .experience_ui import ExperienceUi
 from .library_extras import custom_skip_markers
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRunnable, QSignalBlocker, QSize, QSizeF, QThreadPool, QTimer, Qt, QVariantAnimation, Signal
@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QKeySequenceEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -64,7 +65,7 @@ from PySide6.QtWidgets import (
 from .ass_renderer import LibassRenderer, capped_ass_frame_size
 from .anilist import calendar_schedule, current_airing_schedule, release_schedule, save_list_entry, search_anime, viewer
 from .release_calendar import ReleaseCalendar
-from .database import LibraryDatabase
+from .database import LibraryDatabase, LIBRARY_TYPES
 from .downloader import CatalogResult, EpisodeResult, download_authorized_file, is_wco_url, load_catalog_episodes, search_catalog
 from .download_queue import DownloadJob, DownloadQueue, FINISHED
 from .wco import batch_episodes, library_status, library_title
@@ -74,12 +75,13 @@ from .media_chapters import MediaChapter, probe_chapter_ranges
 from .media_quality import probe_quality_sources, probe_video_size, quality_label
 from .feature_widgets import FileDropPanel, DownloadJobFrame, ImportReviewDialog, PlaylistReviewDialog, LibraryTransferDialog, PhonePairingPanel
 from .import_review import ImportEntry, import_reviewed, suggested_imports
-from .library_tools import up_next, remember_catalog, season_completeness, backup_library, backup_directory, inspect_backup, restore_library, prepare_library_transfer, transfer_library
+from .library_tools import up_next, remember_catalog, season_completeness, backup_library, backup_directory, inspect_backup, restore_library, prepare_library_transfer, transfer_library, switch_library_root
 from .phone_server import PhoneServer
-from .metadata import fetch_metadata
+from .metadata import fetch_metadata, metadata_source_url
 from .organizer import VIDEO_EXTENSIONS, scan_video_files
 from .preview import cached_video_preview, generate_video_preview, nearest_cached_video_preview, preview_bucket
 from .profiles import ProfileManager
+from .watch_progress import playback_complete
 from .qt_player import QtMediaPlayer
 from .subtitles import (
     SubtitleCue,
@@ -102,11 +104,15 @@ from .ui_common import (
     library_root_from_setting,
     resource_path,
 )
-from .youtube import download_youtube_video, fetch_youtube_thumbnail, youtube_video_url, youtube_playlist_url, preview_youtube_playlist
+from .youtube import (
+    download_youtube_video, fetch_youtube_thumbnail, preview_youtube_playlist,
+    youtube_error_message, youtube_playlist_url, youtube_video_url,
+)
 from .youtube_library import read_youtube_metadata, series_snapshot, suggested_slot, video_title
 from .updater import (
     GITHUB_RELEASES_URL,
     application_install_dir,
+    cleanup_confirmed_update,
     fetch_latest_release,
     is_newer_version,
     launch_staged_update,
@@ -146,6 +152,17 @@ QPushButton#nav {{ background: transparent; color: {MUTED}; text-align: left; pa
 QPushButton#nav:hover, QPushButton#nav:checked {{ background: {PANEL_2}; color: {TEXT}; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QKeySequenceEdit {{ background: {PANEL_2}; border: 1px solid #303849; border-radius: 8px; padding: 9px; }}
 QScrollArea {{ border: 0; }}
+QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px 0; border: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0 2px; border: 0; }}
+QScrollBar::handle:vertical {{ background: #485365; min-height: 36px; border-radius: 3px; margin: 0 3px; }}
+QScrollBar::handle:horizontal {{ background: #485365; min-width: 36px; border-radius: 3px; margin: 3px 0; }}
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {{ background: #78869e; }}
+QScrollBar::handle:vertical:pressed, QScrollBar::handle:horizontal:pressed {{ background: {ACCENT}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; border: 0; background: transparent; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; border: 0; background: transparent; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; border: 0; }}
+QMainWindow[controllerLarge="true"] QScrollBar:vertical {{ width: 16px; }}
+QMainWindow[controllerLarge="true"] QScrollBar:horizontal {{ height: 16px; }}
 QTabWidget#wcoEpisodeTabs::pane {{ border: 1px solid #3a3158; border-radius: 8px; }}
 QTabBar#wcoVersionTabs::tab, QTabBar#libraryCategoryTabs::tab {{ background: {PANEL_2}; color: {MUTED}; border: 1px solid #303849; border-bottom: 3px solid transparent; border-top-left-radius: 8px; border-top-right-radius: 8px; padding: 11px 22px; margin-right: 6px; min-width: 90px; font-weight: 800; }}
 QTabBar#wcoVersionTabs::tab:hover:!selected, QTabBar#libraryCategoryTabs::tab:hover:!selected {{ background: #283142; color: {TEXT}; }}
@@ -169,6 +186,39 @@ QProgressBar#downloadProgress[downloadStatus="Failed"] {{ background: #632e3c; }
 QProgressBar#downloadProgress[downloadStatus="Failed"]::chunk {{ background: #ef596b; }}
 QToolTip {{ background: {PANEL_2}; color: {TEXT}; border: 1px solid #333a48; }}
 QTabWidget#settingsTabs::pane {{ border: 0; }}
+QTabWidget#downloadTabs::pane, QTabWidget#findVideoSources::pane {{ border: 0; }}
+QTabBar#downloadSectionTabs::tab {{ background: transparent; color: {MUTED}; padding: 11px 20px; margin-right: 8px; border-bottom: 3px solid transparent; font-weight: 700; }}
+QTabBar#downloadSectionTabs::tab:selected {{ color: white; border-bottom-color: {ACCENT}; }}
+QTabBar#findSourceTabs::tab {{ background: {PANEL_2}; color: {MUTED}; padding: 10px 24px; margin: 8px 8px 12px 0; border-radius: 9px; font-weight: 700; }}
+QTabBar#findSourceTabs::tab:selected {{ background: #32234f; color: #e3d7ff; }}
+QTabBar#findSourceTabs::tab:hover:!selected, QTabBar#downloadSectionTabs::tab:hover:!selected {{ background: #202735; color: {TEXT}; }}
+QFrame[downloadCard="true"], QFrame#catalogResult {{ background: {PANEL}; border: 1px solid #283142; border-radius: 14px; }}
+QFrame[downloadCard="true"] QLabel, QFrame[downloadCard="true"] QCheckBox, QFrame#catalogResult QLabel {{ background: transparent; border: 0; }}
+QFrame[downloadCard="true"] QLabel[downloadHeading="true"] {{ font-size: 22px; font-weight: 800; }}
+QFrame[downloadCard="true"] QLabel[downloadDescription="true"] {{ color: {MUTED}; }}
+QPushButton[downloadPrimary="true"] {{ background: {ACCENT}; color: white; }}
+QPushButton[downloadPrimary="true"]:hover {{ background: #7c3aed; }}
+QTabWidget#downloadTabs QPushButton:disabled {{ color: #657084; background: #141923; }}
+QTabWidget#findVideoSources QLineEdit, QTabWidget#findVideoSources QComboBox, QTabWidget#findVideoSources QSpinBox {{ min-height: 20px; }}
+QFrame#catalogSourceSettings, QWidget#youtubeDestinationPanel {{ background: transparent; border: 0; }}
+QFrame#catalogEpisode {{ background: {PANEL_2}; border: 1px solid #283142; border-radius: 10px; }}
+QFrame#catalogEpisode QLabel {{ background: transparent; border: 0; }}
+QCheckBox#downloadPermission::indicator {{ width: 18px; height: 18px; border: 1px solid #657084; border-radius: 4px; background: {PANEL_2}; }}
+QCheckBox#downloadPermission::indicator:checked {{ background: {ACCENT}; image: url("{CHECK_MARK}"); }}
+QFrame#fileRow {{ background: {PANEL}; border: 1px solid #283142; border-radius: 12px; }}
+QFrame#fileRow[selected="true"] {{ background: #20192e; border-color: {ACCENT}; }}
+QFrame#fileRow QLabel, QWidget#fileFiltersPanel QLabel, QWidget#fileFiltersPanel QCheckBox {{ background: transparent; }}
+QCheckBox[fileSelection="true"]::indicator {{ width: 18px; height: 18px; border: 1px solid #657084; border-radius: 4px; background: {PANEL_2}; }}
+QCheckBox[fileSelection="true"]::indicator:checked {{ background: {ACCENT}; image: url("{CHECK_MARK}"); }}
+QLabel#fileGroupTitle {{ font-size: 17px; font-weight: 800; color: #e3d7ff; }}
+QLabel#fileSelectionSummary, QLabel#fileResultCount {{ color: {MUTED}; }}
+QPushButton#bulkMoveFiles {{ background: {ACCENT}; color: white; }}
+QPushButton#bulkMoveFiles:disabled {{ background: {PANEL_2}; color: #657084; }}
+QMenu#fileActionsMenu {{ background: {PANEL_2}; border: 1px solid #3b4354; border-radius: 9px; padding: 6px; }}
+QMenu#fileActionsMenu::item {{ padding: 9px 22px; border-radius: 5px; }}
+QMenu#fileActionsMenu::item:selected {{ background: #32234f; }}
+QMenu#fileActionsMenu::separator {{ height: 1px; background: #3b4354; margin: 5px 8px; }}
+QWidget#filesPage QPushButton:disabled {{ background: {PANEL_2}; color: #657084; }}
 QTabBar#settingsSectionTabs::tab {{ background: transparent; color: {MUTED}; border-bottom: 3px solid transparent; padding: 12px 18px; margin-right: 8px; font-weight: 700; }}
 QTabBar#settingsSectionTabs::tab:hover {{ background: {PANEL_2}; color: {TEXT}; }}
 QTabBar#settingsSectionTabs::tab:selected {{ background: #261d3c; color: #e3d7ff; border-bottom-color: {ACCENT}; }}
@@ -192,6 +242,32 @@ QPushButton:focus, QComboBox:focus, QFrame[controllerTarget="true"]:focus {{ bor
 QMainWindow[controllerLarge="true"] QPushButton {{ min-height: 30px; font-size: 15px; }}
 QMainWindow[controllerLarge="true"] QComboBox, QMainWindow[controllerLarge="true"] QLineEdit {{ min-height: 30px; font-size: 15px; }}
 """
+
+
+def _download_youtube_for_profile(url, download_dir, root, quality, cancel, progress=None,
+                                  *, database, target_title=None, **options):
+    """Read a fresh index in the worker without sharing a Qt-thread SQLite connection."""
+    if cancel.is_set():
+        raise RuntimeError("Download cancelled.")
+    if not database.is_file():
+        raise ValueError("The original profile's library database is unavailable.")
+    owner = LibraryDatabase(database)
+    try:
+        if library_root_from_setting(owner.setting("library_root", "")) != root:
+            raise ValueError("The original library folder changed. Select it again before retrying this video.")
+        if target_title:
+            series = owner.connection.execute(
+                "SELECT id,title,display_title FROM series WHERE title=? COLLATE NOCASE",
+                (target_title,),
+            ).fetchall()
+            episodes = owner.episodes(series[0]["id"]) if series else []
+        else:
+            series, episodes = owner.series(), owner.all_episodes()
+    finally:
+        owner.close()
+    snapshot = series_snapshot(series, episodes)
+    return download_youtube_video(url, download_dir, root, quality, cancel, progress,
+                                  target_title=target_title, library_series=snapshot, **options)
 
 
 class WorkerSignals(QObject):
@@ -493,7 +569,7 @@ def clear_layout(layout) -> None:
 class AnimeWatcherWindow(ExperienceUi, QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Anime Watcher")
+        self.setWindowTitle("Anime Watcher" if UPDATE_CHANNEL == "stable" else f"Anime Watcher · {UPDATE_CHANNEL.title()}")
         self.resize(1420, 900)
         self.setMinimumSize(1080, 680)
         icon = resource_path("assets", "anime_watcher.ico")
@@ -560,6 +636,12 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.download_snapshot_timer.start()
         self.current_episode_id: int | None = None
         self.current_video_path: str | None = None
+        self._playback_session = None
+        self._playback_failed = False
+        self._resume_pending = False
+        self._position_observed = False
+        self._anilist_verification = None
+        self._anilist_pending = {}
         self.known_duration_ms = 0
         self.last_saved = 0
         self.autoplay_enabled = True
@@ -821,7 +903,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         title.setWordWrap(True)
         title.setStyleSheet("font-weight:700;")
         layout.addWidget(title)
-        unit = "video" if youtube else "episode"
+        unit = "movie" if series['library_type'] == 'Movies' else "video" if youtube else "episode"
         count = QLabel(f"{series['episode_count']} {unit}{'' if series['episode_count'] == 1 else 's'}")
         count.setStyleSheet(f"color:{MUTED};")
         layout.addWidget(count)
@@ -878,7 +960,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
                 title.setStyleSheet('font-weight:700;')
                 title.setMinimumHeight(36)
                 layout.addWidget(title)
-                details = QLabel(f"Season {episode['season']} · Episode {episode['episode']} · {episode['language']}")
+                details = QLabel('Movie · ' + episode['language'] if item['library_type'] == 'Movies' else f"Season {episode['season']} · Episode {episode['episode']} · {episode['language']}")
                 details.setWordWrap(True)
                 details.setStyleSheet(f'color:{MUTED};')
                 layout.addWidget(details)
@@ -905,22 +987,26 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         refresh.setToolTip("Rescan the library folder after adding, moving, or removing files outside the app.")
         refresh.clicked.connect(self._refresh_library)
         self._library_refresh_button = refresh
-        controls.addWidget(refresh); outer.addLayout(controls)
+        filters = QPushButton('Filters'); filters.setObjectName('toggleLibraryFilters'); filters.setCheckable(True)
+        filters.setToolTip('Show or hide library sorting, filters, quality checks, and drive status.')
+        self._library_filter_button = filters
+        controls.addWidget(filters); controls.addWidget(refresh); outer.addLayout(controls)
         self._add_library_filters(outer)
         self._library_refresh_label = QLabel(); self._library_refresh_label.setObjectName("libraryRefreshStatus")
         self._library_refresh_label.setWordWrap(True); self._library_refresh_label.setStyleSheet(f"color:{MUTED};")
-        outer.addWidget(self._library_refresh_label)
+        self._library_filter_panel.layout().addWidget(self._library_refresh_label)
         tabs = QTabWidget(); tabs.setObjectName("libraryTabs")
         tabs.tabBar().setObjectName("libraryCategoryTabs")
         self._library_tabs = tabs
         grids = {}
-        for category in ("Anime", "YouTube"):
+        for category in LIBRARY_TYPES:
             scroll, _, body = self._scroll()
             grid = SeriesCardLayout(); grids[category] = grid
             body.addLayout(grid); body.addStretch(1)
             tabs.addTab(scroll, category)
-        tabs.setCurrentIndex(1 if self.db.setting("library_tab", "Anime") == "YouTube" else 0)
-        tabs.currentChanged.connect(lambda index: self.db.set_setting("library_tab", "YouTube" if index == 1 else "Anime"))
+        selected_tab = self.db.setting('library_tab', 'Anime')
+        tabs.setCurrentIndex(LIBRARY_TYPES.index(selected_tab) if selected_tab in LIBRARY_TYPES else 0)
+        tabs.currentChanged.connect(lambda index: self.db.set_setting('library_tab', LIBRARY_TYPES[index]))
 
         def render(text: str) -> None:
             for category, grid in grids.items():
@@ -929,7 +1015,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
                 for item in rows:
                     grid.addWidget(self._series_card(item))
                 if not rows:
-                    message = "No matching anime found." if category == "Anime" else "No YouTube series found. Import with the YouTube checkbox, or open an existing series and choose Move to YouTube."
+                    message = f'No matching {category.lower()} found. Choose {category} when importing, or change Library tab in an existing item’s Move episodes dialog.'
                     empty = QLabel(message); empty.setWordWrap(True); grid.addWidget(empty)
 
         search.textChanged.connect(render)
@@ -1001,7 +1087,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.library_refresh_messages[key] = message
         self._refresh_library_controls()
 
-    def show_series(self, series_id: int) -> None:
+    def show_series(self, series_id: int, *, scroll_to_episode: tuple[int, int] | None = None) -> None:
         series = self.db.get_series(series_id)
         if not series:
             return self.show_library()
@@ -1009,7 +1095,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if self.current_episode_id:
             self._save_progress(stop=True)
         self.visible_series_id = series_id
-        page, outer = self._page(series["display_title"] or series["title"], "Choose an episode or continue where you left off")
+        movie = series['library_type'] == 'Movies'
+        page, outer = self._page(series["display_title"] or series["title"], 'Play your movie or continue where you left off' if movie else "Choose an episode or continue where you left off")
         self._series_page = page
         youtube = series["library_type"] == "YouTube"
         top = QHBoxLayout()
@@ -1031,20 +1118,46 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         details = QVBoxLayout()
         self._add_series_preferences(details, series)
         synopsis = QLabel(series["synopsis"] or ("YouTube thumbnails and descriptions are saved with downloads." if youtube else "No details yet. Grab details and thumbnail when you are online."))
+        synopsis.setObjectName('seriesDescriptionText')
+        synopsis.setTextFormat(Qt.TextFormat.PlainText)
         synopsis.setWordWrap(True)
         synopsis.setAlignment(Qt.AlignmentFlag.AlignTop)
-        details.addWidget(synopsis)
+        description_toggle = QPushButton('Show description')
+        description_toggle.setObjectName('seriesDescriptionToggle')
+        description_toggle.setCheckable(True)
+        description_toggle.setAccessibleName('Show or hide series description')
+        details.addWidget(description_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        description_scroll, _, description_body = self._scroll()
+        description_scroll.setObjectName('seriesDescriptionPanel')
+        description_scroll.setFixedHeight(160)
+        description_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        description_body.addWidget(synopsis)
+        description_body.addStretch(1)
+        description_scroll.setVisible(False)
+        def toggle_description(expanded):
+            description_scroll.setVisible(expanded)
+            description_toggle.setText('Hide description' if expanded else 'Show description')
+        description_toggle.toggled.connect(toggle_description)
+        details.addWidget(description_scroll)
+        source_url = metadata_source_url(series['metadata_provider'], series['metadata_url'])
+        if source_url:
+            source = QPushButton(f"Details: {series['metadata_provider']}")
+            source.setObjectName('seriesMetadataSource')
+            source.clicked.connect(lambda: webbrowser.open(source_url))
+            details.addWidget(source, 0, Qt.AlignmentFlag.AlignLeft)
         actions = SeriesCardLayout()
-        rename = QPushButton("Rename series" if youtube else "Rename anime")
+        rename = QPushButton('Rename movie' if movie else 'Rename anime' if series['library_type'] == 'Anime' else 'Rename series')
         rename.clicked.connect(lambda: self._rename_series(series_id))
         metadata = QPushButton("Grab details and thumbnail")
+        metadata.setObjectName('grabSeriesDetails')
         metadata.clicked.connect(lambda: self._refresh_metadata(series_id))
         anilist = QPushButton("Relink AniList" if series["anilist_id"] else "Link AniList")
         anilist.clicked.connect(lambda: self._link_anilist(series_id))
         actions.addWidget(rename)
         if not youtube:
             actions.addWidget(metadata)
-            actions.addWidget(anilist)
+            if series['library_type'] == 'Anime': actions.addWidget(anilist)
+            else: anilist.deleteLater()
         else:
             metadata.deleteLater(); anilist.deleteLater()
             thumbnail = QPushButton("Grab YouTube thumbnail")
@@ -1053,17 +1166,12 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             thumbnail.setToolTip("Use the YouTube source information saved with this series's downloads.")
             thumbnail.clicked.connect(lambda: self._refresh_youtube_series_thumbnail(series_id))
             actions.addWidget(thumbnail)
-        category = QPushButton("Move to Anime" if youtube else "Move to YouTube")
-        category.setObjectName("moveLibraryTab")
-        category.setToolTip("Move this entire series to the other library tab. Files and watch progress stay in place.")
-        category.clicked.connect(lambda: self._move_series_library_tab(series_id, "Anime" if youtube else "YouTube"))
-        actions.addWidget(category)
-        if series["anilist_id"] and not youtube:
+        if series["anilist_id"] and series['library_type'] == 'Anime':
             list_settings = QPushButton("AniList list settings")
             list_settings.clicked.connect(lambda: self._edit_anilist_entry(series_id))
             actions.addWidget(list_settings)
         details.addLayout(actions)
-        if series["anilist_id"] and not youtube:
+        if series["anilist_id"] and series['library_type'] == 'Anime':
             schedule = "AniList linked"
             if series["next_airing_episode"] and series["next_airing_at"]:
                 schedule += f" • Episode {series['next_airing_episode']} airs {time.strftime('%b %d, %Y %I:%M %p', time.localtime(series['next_airing_at']))}"
@@ -1075,23 +1183,25 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         outer.addLayout(top)
 
         bulk_controls = QHBoxLayout()
-        bulk_move = QPushButton("Move episodes…"); bulk_move.setObjectName("bulkMoveSeries")
+        bulk_move = QPushButton('Move files…' if movie else "Move episodes…"); bulk_move.setObjectName("bulkMoveSeries")
         bulk_move.clicked.connect(lambda: self._bulk_move_episodes([int(row["id"]) for row in self.db.episodes(series_id)]))
         bulk_controls.addWidget(bulk_move)
-        if not youtube:
+        if series['library_type'] == 'Anime':
             completeness = QPushButton('Season completeness'); completeness.setObjectName('seasonCompleteness')
             completeness.clicked.connect(lambda: self._show_season_completeness(series_id))
             bulk_controls.addWidget(completeness)
-        bulk_controls.addWidget(QLabel("Move a whole season or selected episodes to another series."))
+        bulk_controls.addWidget(QLabel('Move selected movie files to another library item.' if movie else "Move a whole season or selected episodes to another series."))
         bulk_controls.addStretch(1); outer.addLayout(bulk_controls)
         scroll, _, body = self._scroll()
+        scroll.setObjectName('seriesEpisodes')
         grouped: dict[tuple[int, int], list] = defaultdict(list)
         for episode in self.db.episodes(series_id):
             grouped[(int(episode["season"]), int(episode["episode"]))].append(episode)
         current_season = None
+        episode_row = None
         preference = self.db.series_language_preference(series_id)
         for (season, number), variants in grouped.items():
-            if season != current_season:
+            if season != current_season and not movie:
                 current_season = season
                 season_label = QLabel(f"Season {season:02d}")
                 season_label.setStyleSheet("font-size:21px;font-weight:800;margin-top:12px;")
@@ -1100,7 +1210,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             row = QFrame()
             row.setProperty("class", "card")
             row_layout = QHBoxLayout(row)
-            play = QPushButton(f"▶   Episode {number:02d}")
+            play = QPushButton('▶   Play movie' if movie else f"▶   Episode {number:02d}")
             play.setStyleSheet("text-align:left;font-size:15px;")
             play.clicked.connect(lambda _=False, eid=int(selected["id"]): self.play_episode(eid))
             progress = episode_watch_progress(variants)
@@ -1129,9 +1239,13 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             move.clicked.connect(lambda _=False, eid=int(selected["id"]): self._move_episode(eid))
             row_layout.addWidget(move)
             body.addWidget(row)
+            if (season, number) == scroll_to_episode:
+                episode_row = row
         body.addStretch(1)
         outer.addWidget(scroll, 1)
         self._set_page(page)
+        if episode_row is not None:
+            QTimer.singleShot(0, page, lambda: scroll.ensureWidgetVisible(episode_row, 0, 12))
 
     def _show_season_completeness(self, series_id):
         series = self.db.get_series(series_id)
@@ -1161,7 +1275,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         dialog.exec()
 
     def _find_series_episodes(self, title):
-        self.show_downloads(); self.catalog_query.setText(title)
+        self.show_downloads(); self.find_video_sources.setCurrentIndex(0); self.catalog_query.setText(title)
         if self.search_source.text().strip():
             self._catalog_search()
 
@@ -1177,6 +1291,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.show_series(series_id)
         if library_type == "YouTube":
             self._refresh_youtube_series_thumbnail(series_id)
+        elif library_type in {'Movies', 'TV Shows'}:
+            self._refresh_metadata(series_id)
 
     def _youtube_series_info(self, series_id: int) -> dict:
         episodes = self.db.episodes(series_id)
@@ -1256,10 +1372,10 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         label = QLabel('Drop videos or folders here, or choose files below. Review series, season, episode, and Sub/Dub before importing. Choose Replace matching version to upgrade an existing episode and preserve watch progress.')
         label.setWordWrap(True)
         layout.addWidget(label)
-        self.import_youtube = QCheckBox("These are YouTube videos — put them in the YouTube library tab")
-        self.import_youtube.setObjectName("importYouTube")
-        layout.addWidget(self.import_youtube)
-        files = QPushButton("Choose episode files")
+        self.import_library_type = QComboBox(); self.import_library_type.setObjectName('importLibraryType')
+        self.import_library_type.addItems(LIBRARY_TYPES)
+        self._settings_field(layout, 'Library tab', self.import_library_type)
+        files = QPushButton("Choose video files")
         folder = QPushButton("Choose a folder")
         files.clicked.connect(self._import_files)
         folder.clicked.connect(self._import_folder)
@@ -1310,14 +1426,14 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         entries = suggested_imports(paths)
         if not entries:
             return QMessageBox.information(self, 'No videos', 'No supported video files were selected.')
-        youtube = hasattr(self, 'import_youtube') and isValid(self.import_youtube) and self.import_youtube.isChecked()
+        category = self.import_library_type.currentText() if hasattr(self, 'import_library_type') and isValid(self.import_library_type) else 'Anime'
         if replacement_id is not None:
             old = self.db.episode(replacement_id)
             if not old:
                 return
             entries = [ImportEntry(entry.source, old['series_title'], old['season'], old['episode'], old['language'], True, replacement_id) for entry in entries]
-            youtube = self.db.get_series(old['series_id'])['library_type'] == 'YouTube'
-        dialog = ImportReviewDialog(entries, self.db.series(), youtube=youtube, replacement_id=replacement_id, parent=self)
+            category = self.db.get_series(old['series_id'])['library_type']
+        dialog = ImportReviewDialog(entries, self.db.series(), library_type=category, replacement_id=replacement_id, parent=self)
         dialog.quality_token = 0
         def refresh_qualities():
             dialog.quality_token += 1
@@ -1338,7 +1454,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if not reviewed:
             dialog.deleteLater()
             return
-        category, recycle = 'YouTube' if dialog.youtube.isChecked() else 'Anime', dialog.recycle.isChecked()
+        category, recycle = dialog.library_type.currentText(), dialog.recycle.isChecked()
         dialog.deleteLater()
         self._begin_reviewed_import(reviewed, category, recycle)
 
@@ -1422,14 +1538,21 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.catalog_artwork_rows.clear()
         self.catalog_artwork_pending.clear()
         page, outer = self._page("Downloads", "Find videos and follow your downloads")
-        self.download_permission = QCheckBox("I have permission to download the videos I choose — remember for this profile")
+        common_controls = QHBoxLayout()
+        self.download_permission = QCheckBox("I have permission to download these videos")
+        self.download_permission.setObjectName('downloadPermission')
+        self.download_permission.setToolTip('Remember download permission for this profile. Uncheck to require confirmation again.')
         self.download_permission.setChecked(self._downloads_allowed())
         self.download_permission.toggled.connect(lambda checked: self.db.set_setting("download_permission_confirmed", checked))
-        outer.addWidget(self.download_permission)
-        permission_note = QLabel("Applies to YouTube, WCO, and direct-file downloads. Uncheck to require confirmation again.")
+        common_controls.addWidget(self.download_permission); common_controls.addStretch(1)
+        settings_toggle = QPushButton('Download settings'); settings_toggle.setObjectName('toggleDownloadSettings'); settings_toggle.setCheckable(True)
+        common_controls.addWidget(settings_toggle); outer.addLayout(common_controls)
+        settings_panel = QFrame(); settings_panel.setObjectName('downloadSettingsPanel'); settings_panel.setProperty('downloadCard',True)
+        settings_layout = QVBoxLayout(settings_panel)
+        permission_note = QLabel("Permission is remembered for this profile and applies to every download source. Uncheck to require confirmation again.")
         permission_note.setWordWrap(True)
         permission_note.setStyleSheet(f"color:{MUTED};")
-        outer.addWidget(permission_note)
+        settings_layout.addWidget(permission_note)
         transfer_settings = QHBoxLayout()
         transfer_settings.addWidget(QLabel("Simultaneous downloads"))
         self.download_parallel = QSpinBox()
@@ -1440,24 +1563,40 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.download_parallel.valueChanged.connect(self._set_download_limit)
         transfer_settings.addWidget(self.download_parallel)
         transfer_settings.addStretch(1)
-        outer.addLayout(transfer_settings)
+        settings_layout.addLayout(transfer_settings); outer.addWidget(settings_panel)
+        settings_panel.hide(); settings_toggle.toggled.connect(settings_panel.setVisible)
         self.download_tabs = QTabWidget()
         self.download_tabs.setObjectName("downloadTabs")
+        self.download_tabs.tabBar().setObjectName('downloadSectionTabs')
         self.download_tabs.currentChanged.connect(lambda _: self._catalog_quality_tick())
         outer.addWidget(self.download_tabs, 1)
-        scroll, _, body = self._scroll()
-        self.download_tabs.addTab(scroll, "Find videos")
+        self.find_video_sources = QTabWidget(); self.find_video_sources.setObjectName('findVideoSources')
+        self.find_video_sources.tabBar().setObjectName('findSourceTabs')
+        self.find_video_sources.currentChanged.connect(lambda _: self._catalog_quality_tick())
+        self.download_tabs.addTab(self.find_video_sources, "Find videos")
+        catalog_scroll, _, catalog_body = self._scroll()
+        youtube_scroll, _, youtube_body = self._scroll()
+        direct_scroll, _, direct_body = self._scroll()
+        self.find_video_sources.addTab(catalog_scroll,'Catalog')
+        self.find_video_sources.addTab(youtube_scroll,'YouTube')
+        self.find_video_sources.addTab(direct_scroll,'Direct link')
         queue_scroll, _, self.download_queue_layout = self._scroll()
         self.download_tabs.addTab(queue_scroll, "Downloads")
         self._download_rows = {}
         self._download_page = page
         youtube = QFrame()
-        youtube.setProperty("class", "panel")
+        youtube.setProperty('downloadCard',True); youtube.setObjectName('youtubeFindCard')
         youtube_form = QVBoxLayout(youtube)
+        youtube_form.setContentsMargins(22,20,22,22); youtube_form.setSpacing(12)
         youtube_title = QLabel("Download a YouTube video")
-        youtube_title.setStyleSheet("font-size:20px;font-weight:700;")
+        youtube_title.setProperty('downloadHeading',True)
         youtube_form.addWidget(youtube_title)
+        youtube_hint = QLabel('Paste a public video link, choose quality, and add it to your queue.')
+        youtube_hint.setProperty('downloadDescription', True)
+        youtube_hint.setWordWrap(True)
+        youtube_form.addWidget(youtube_hint)
         self.youtube_url = QLineEdit(self.youtube_last_url)
+        self.youtube_url.setObjectName('youtubeVideoUrl')
         self.youtube_url.setPlaceholderText("Paste a YouTube video or Shorts link…")
         youtube_form.addWidget(self.youtube_url)
         quality_row = QHBoxLayout()
@@ -1487,7 +1626,11 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         slot_row.addWidget(QLabel("Season")); slot_row.addWidget(self.youtube_season)
         slot_row.addWidget(QLabel("Episode")); slot_row.addWidget(self.youtube_episode)
         target_row.addRow(slot_row)
-        youtube_form.addLayout(target_row)
+        destination = QWidget(); destination.setObjectName('youtubeDestinationPanel'); QVBoxLayout(destination).addLayout(target_row)
+        destination_toggle = QPushButton('Library destination'); destination_toggle.setObjectName('toggleYouTubeDestination'); destination_toggle.setCheckable(True)
+        destination_toggle.setToolTip('Choose a series, season, and episode instead of automatic matching.')
+        youtube_form.addWidget(destination_toggle,0,Qt.AlignmentFlag.AlignLeft); youtube_form.addWidget(destination)
+        destination.hide(); destination_toggle.toggled.connect(destination.setVisible)
         self.youtube_rights = self.download_permission
         self.youtube_label = QLabel("")
         self.youtube_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1495,7 +1638,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         youtube_form.addWidget(self.youtube_label)
         buttons = QHBoxLayout()
         self.youtube_download_button = QPushButton("Add YouTube video to Downloads")
-        self.youtube_download_button.setObjectName("accent")
+        self.youtube_download_button.setObjectName('queueYouTubeVideo'); self.youtube_download_button.setProperty('downloadPrimary',True)
         self.youtube_download_button.clicked.connect(self._start_youtube_download)
         buttons.addWidget(self.youtube_download_button, 1)
         youtube_form.addLayout(buttons)
@@ -1506,19 +1649,23 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.playlist_button.clicked.connect(self._preview_playlist)
         playlist_row.addWidget(self.youtube_playlist, 1); playlist_row.addWidget(self.playlist_button)
         youtube_form.addLayout(playlist_row)
-        body.addWidget(youtube)
+        youtube_body.addWidget(youtube); youtube_body.addStretch(1)
         search_panel = QFrame()
-        search_panel.setProperty("class", "panel")
+        search_panel.setProperty('downloadCard',True); search_panel.setObjectName('catalogSearchCard')
         form = QVBoxLayout(search_panel)
-        title = QLabel("Search a source website")
-        title.setStyleSheet("font-size:20px;font-weight:700;")
+        form.setContentsMargins(22,20,22,22); form.setSpacing(12)
+        title = QLabel('Browse the catalog')
+        title.setProperty('downloadHeading',True)
         form.addWidget(title)
+        hint = QLabel('Find a series, choose Sub or Dub, and queue the best available quality.'); hint.setProperty('downloadDescription',True); hint.setWordWrap(True)
+        form.addWidget(hint)
         self.search_source = QLineEdit(str(self.db.setting("catalog_source_url", self.db.setting("provider_url", "")) or ""))
         self.search_source.setPlaceholderText("https://example.com/catalog or https://example.com/search?q={query}")
+        self.search_source.setObjectName('catalogSourceUrl')
         self.catalog_query = QLineEdit()
-        self.catalog_query.setPlaceholderText("Anime title or part of it…")
-        search_button = QPushButton("Search source")
-        search_button.setObjectName("accent")
+        self.catalog_query.setPlaceholderText('Search for a series…'); self.catalog_query.setObjectName('catalogSearchQuery')
+        search_button = QPushButton('Search')
+        search_button.setObjectName('searchCatalog'); search_button.setProperty('downloadPrimary',True)
         search_button.clicked.connect(self._catalog_search)
         self.catalog_query.returnPressed.connect(self._catalog_search)
         source_row = QHBoxLayout()
@@ -1526,39 +1673,59 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         wco_preset = QPushButton("Use WCO")
         wco_preset.clicked.connect(lambda: self.search_source.setText("https://www.wco.tv/"))
         source_row.addWidget(wco_preset)
-        form.addLayout(source_row)
+        source_details = QFrame(); source_details.setObjectName('catalogSourceSettings')
+        source_details_layout = QVBoxLayout(source_details); source_details_layout.setContentsMargins(0,4,0,0)
+        source_details_layout.addLayout(source_row)
+        source_toggle = QPushButton('Source settings'); source_toggle.setObjectName('toggleCatalogSource'); source_toggle.setCheckable(True)
+        source_info = QLabel(); source_info.setObjectName('catalogSourceSummary'); source_info.setProperty('downloadDescription',True)
+        def update_source_summary():
+            from urllib.parse import urlparse
+            try: host = urlparse(self.search_source.text().strip()).hostname
+            except ValueError: host = None
+            source_info.setText(host or 'Choose a source in Source settings')
+        self.search_source.textChanged.connect(update_source_summary); update_source_summary()
         query_row = QHBoxLayout()
         query_row.addWidget(self.catalog_query, 1)
         query_row.addWidget(search_button)
         form.addLayout(query_row)
-        self.catalog_status = QLabel("")
+        source_controls = QHBoxLayout(); source_controls.addWidget(source_info,1); source_controls.addWidget(source_toggle)
+        form.addLayout(source_controls)
+        form.addWidget(source_details); source_details.hide(); source_toggle.toggled.connect(source_details.setVisible)
+        if not self.search_source.text().strip(): source_toggle.setChecked(True)
+        self.catalog_status = QLabel(''); self.catalog_status.setObjectName('catalogSearchStatus')
+        self.catalog_status.setWordWrap(True)
         self.catalog_status.setStyleSheet(f"color:{MUTED};")
         form.addWidget(self.catalog_status)
         wco_connection = QPushButton("Open WCO browser connection")
         wco_connection.clicked.connect(lambda: self._wco_session().open_connection(self))
-        form.addWidget(wco_connection)
+        source_details_layout.addWidget(wco_connection)
         self.catalog_results = QVBoxLayout()
-        form.addLayout(self.catalog_results)
-        body.addWidget(search_panel)
+        self.catalog_results.setSpacing(14)
+        catalog_body.addWidget(search_panel); catalog_body.addLayout(self.catalog_results); catalog_body.addStretch(1)
 
         direct = QFrame()
-        direct.setProperty("class", "panel")
+        direct.setProperty('downloadCard',True); direct.setObjectName('directFindCard')
         direct_form = QVBoxLayout(direct)
+        direct_form.setContentsMargins(22,20,22,22); direct_form.setSpacing(12)
         direct_title = QLabel("Download a direct media file")
-        direct_title.setStyleSheet("font-size:20px;font-weight:700;")
+        direct_title.setProperty('downloadHeading',True)
         direct_form.addWidget(direct_title)
         self.download_url = QLineEdit()
+        self.download_url.setObjectName('directMediaUrl')
         self.download_url.setPlaceholderText("https://example.com/Show.S01E01.mkv")
         self.rights_check = self.download_permission
         self.download_label = QLabel("Follow progress and cancel downloads in the Downloads tab.")
         self.download_label.setWordWrap(True)
         download_button = QPushButton("Download & organize")
-        download_button.setObjectName("accent")
+        download_button.setObjectName('queueDirectVideo'); download_button.setProperty('downloadPrimary',True)
         download_button.clicked.connect(self._start_download)
         for widget in (self.download_url, self.download_label, download_button):
             direct_form.addWidget(widget)
-        body.addWidget(direct)
-        body.addStretch(1)
+        direct_body.addWidget(direct); direct_body.addStretch(1)
+        saved_source = self.db.setting('find_video_source','Catalog')
+        choices = ['Catalog','YouTube','Direct link']
+        self.find_video_sources.setCurrentIndex(choices.index(saved_source) if saved_source in choices else 0)
+        self.find_video_sources.currentChanged.connect(lambda index:self.db.set_setting('find_video_source',choices[index]))
         self._youtube_page = page
         self._set_page(page, 4)
         self._render_youtube_download()
@@ -1650,6 +1817,11 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
                     job.prepare_action = lambda item=job, ep=episode, name=title: self._prepare_wco_job(item,ep,name,None,None)
                     job.retry_action = lambda item=job: self._retry_wco_job(item)
                 elif job.source == "YouTube" and youtube_video_url(job.url) == job.url and job.retry_data.get("quality") in {"best", "1080p", "720p", "480p"}:
+                    if job.status == "Failed":
+                        job.detail = youtube_error_message(job.detail)
+                    for attempt in job.attempt_history:
+                        if isinstance(attempt, dict) and attempt.get("status") == "Failed":
+                            attempt["detail"] = youtube_error_message(attempt.get("detail", ""))
                     self._wire_youtube_job(job)
                 self.download_queue.jobs[job.id] = job
             except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
@@ -1707,7 +1879,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             if owner is not None and library_root_from_setting(owner.setting("library_root", "")) == root:
                 series = owner.series_for_title(title)
                 if series and series["library_type"] == "Anime":
-                    owner.update_metadata(series["id"], data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"))
+                    owner.update_metadata(series["id"], data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"), provider=data.get('provider'), source_url=data.get('source_url'))
         except (OSError, sqlite3.Error):
             pass  # Optional artwork must not change a video's download result.
         finally:
@@ -1728,14 +1900,14 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             self._apply_youtube_artwork(database, episode, job)
             return
         series = database.get_series(episode["series_id"])
-        if series["library_type"] == "YouTube":
+        if series["library_type"] != "Anime":
             return
         job.retry_data["title"] = series["title"]
         key = self._download_metadata_key(job)
         data = self.download_metadata.get(self._download_metadata_key(job), {})
         if "id" in data and "synopsis" in data:
             try:
-                database.update_metadata(episode["series_id"], data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"))
+                database.update_metadata(episode["series_id"], data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"), provider=data.get('provider'), source_url=data.get('source_url'))
             except (OSError, sqlite3.Error):
                 pass
         elif not series["metadata_updated"]:
@@ -2079,7 +2251,9 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             return
         self.playlist_button.setEnabled(True)
         if error:
-            self.youtube_message = f'Playlist preview failed: {error}'; self._render_youtube_download(); return
+            self.youtube_message = youtube_error_message(error, playlist=True)
+            self._render_youtube_download()
+            return
         dialog = PlaylistReviewDialog(result, self.db.series(library_type='YouTube'), parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             try:
@@ -2135,15 +2309,14 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         try:
             if library_root_from_setting(owner.setting("library_root", "")) != job.root:
                 raise ValueError("The original library folder changed. Select it again before retrying this video.")
-            snapshot = series_snapshot(owner.series(), owner.all_episodes())
         finally:
             if owner is not self.db:
                 owner.close()
         runtime = {"cancel": threading.Event()}
         self.youtube_jobs[job.id] = runtime
         data = job.retry_data
-        download = partial(download_youtube_video,
-                           library_series=snapshot,
+        download = partial(_download_youtube_for_profile,
+                           database=job.database,
                            target_title=data.get("title"), season=data.get("season"), episode=data.get("episode"),
                            metadata_callback=lambda info: worker.signals.metadata.emit(info))
         worker = Worker(download, job.url, self.data_root / "downloads", job.root,
@@ -2193,7 +2366,9 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if self._closing or self.youtube_jobs.get(job.id) is not runtime:
             return
         self.youtube_jobs.pop(job.id)
-        self.download_queue.finish(job.id, "Cancelled" if runtime["cancel"].is_set() else "Failed", error)
+        cancelled = runtime["cancel"].is_set()
+        detail = "Download cancelled." if cancelled else youtube_error_message(error)
+        self.download_queue.finish(job.id, "Cancelled" if cancelled else "Failed", detail)
 
     def _catalog_search(self) -> None:
         source = self.search_source.text().strip()
@@ -2247,6 +2422,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             row.setObjectName("catalogResult")
             row.setProperty("class", "card")
             layout = QVBoxLayout(row)
+            layout.setContentsMargins(18,16,18,16); layout.setSpacing(14)
             header = QHBoxLayout()
             cover = QVBoxLayout()
             thumbnail = QLabel("Loading…"); thumbnail.setObjectName("catalogThumbnail")
@@ -2258,7 +2434,11 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             details = QVBoxLayout()
             title = QLabel(result.title); title.setObjectName("catalogTitle"); title.setTextFormat(Qt.TextFormat.PlainText)
             title.setWordWrap(True); title.setStyleSheet("font-size:16px;font-weight:700;")
-            url = QLabel(result.url); url.setTextFormat(Qt.TextFormat.PlainText); url.setWordWrap(True)
+            from urllib.parse import urlparse
+            try: host = urlparse(result.url).hostname
+            except ValueError: host = None
+            url = QLabel(host or 'Source page'); url.setToolTip(result.url)
+            url.setTextFormat(Qt.TextFormat.PlainText); url.setWordWrap(True)
             url.setStyleSheet(f"color:{MUTED};")
             details.addWidget(title); details.addWidget(url); details.addStretch(1)
             header.addLayout(details, 1)
@@ -2269,6 +2449,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
                 actions.addWidget(use)
             else:
                 episodes = QPushButton("View episodes")
+                episodes.setProperty('downloadPrimary',True)
                 actions.addWidget(episodes)
             open_page = QPushButton("Open page")
             open_page.clicked.connect(lambda _=False, url=result.url: webbrowser.open(url))
@@ -2404,7 +2585,9 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             quality_entries = []
             for episode in episodes:
                 row = QFrame()
+                row.setObjectName('catalogEpisode')
                 layout = QHBoxLayout(row)
+                layout.setContentsMargins(12,10,12,10); layout.setSpacing(12)
                 slot = f"S{episode.season:02d} · Episode {episode.number}"
                 select = QCheckBox()
                 select.setObjectName("wcoEpisodeSelect")
@@ -2416,11 +2599,12 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
                     select.setToolTip("This episode needs manual selection or a whole-number library slot. Use Open page to inspect it.")
                 layout.addWidget(select)
                 label = QLabel(f"{slot} · {library_status(episode, local)}")
+                label.setWordWrap(True)
                 layout.addWidget(label, 1)
                 quality_label = QLabel("Waiting to check…")
                 quality_label.setObjectName("episodeBestQuality")
                 quality_label.setProperty("episodeUrl", episode.url)
-                quality_label.setStyleSheet(f"color:{MUTED};font-weight:700;")
+                quality_label.setStyleSheet('color:#d4c0ff;background:#241c35;border-radius:7px;padding:6px 9px;font-weight:700;')
                 quality_label.setToolTip("Checks the highest quality offered by this episode's player. Downloads take priority; this check does not download or import a video.")
                 layout.addWidget(quality_label)
                 quality_entries.append((episode, quality_label))
@@ -2777,6 +2961,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
 
     def _use_download_url(self, url: str) -> None:
         self.download_url.setText(url)
+        self.find_video_sources.setCurrentIndex(2)
         self.download_label.setText("Direct media URL selected. Confirm permission, then download.")
 
     def _start_download(self) -> None:
@@ -2792,15 +2977,28 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if existing:
             self.download_tabs.setCurrentIndex(1)
             return
-        cancel = threading.Event()
         job = DownloadJob(Path(url.split("?",1)[0]).name or "Direct video", "Direct file", url, self.db.path, root,
-                          self.profile_manager.active.name, lambda: self._start_worker(worker), cancel.set)
-        worker = Worker(partial(download_authorized_file, cancel=cancel), url, self.data_root / "downloads" / f"direct-{job.id}", root, with_progress=True)
+                          self.profile_manager.active.name, lambda: self._start_direct_job(job), lambda: None)
+        # Keep signed direct links in memory only. A retry after restarting needs a fresh URL.
+        job.retry_action = lambda: self._retry_direct_job(job)
+        self.download_queue.add(job)
+        self.download_tabs.setCurrentIndex(1)
+
+    def _retry_direct_job(self, job):
+        if not self._downloads_allowed():
+            return QMessageBox.warning(self, "Permission required", "Check the saved download-permission checkbox at the top of Downloads.")
+        if not self.download_queue.retry(job.id):
+            QMessageBox.information(self, "Already queued", "Another download of this file is already queued or active.")
+
+    def _start_direct_job(self, job):
+        cancel = threading.Event()
+        job.cancel_action = cancel.set
+        attempt = self.data_root / "downloads" / f"direct-{job.id}-{len(job.attempt_history) + 1}"
+        worker = Worker(partial(download_authorized_file, cancel=cancel), job.url, attempt, job.root, with_progress=True)
         worker.signals.progress.connect(lambda values: self.download_queue.update(job.id, received=values[0], total=values[1], status="Downloading", detail="Downloading video…"))
         worker.signals.done.connect(lambda result: self._direct_job_finished(job, result))
         worker.signals.failed.connect(lambda error: self.download_queue.finish(job.id, "Cancelled" if cancel.is_set() else "Failed", error))
-        self.download_queue.add(job)
-        self.download_tabs.setCurrentIndex(1)
+        self._start_worker(worker)
 
     def _direct_job_finished(self, job, result):
         try:
@@ -2810,71 +3008,127 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             self.download_queue.finish(job.id, "Failed", f"Video saved, but library refresh failed: {exc}", result.destination)
 
     def show_file_manager(self) -> None:
-        page, outer = self._page("File manager", "Correct anime, season, episode, and Sub/Dub identification")
+        page, outer = self._page('Files', 'Organize your media, correct details, and move files between series')
+        page.setObjectName('filesPage')
         search = QLineEdit()
-        search.setPlaceholderText("Search anime name or file path…")
-        outer.addWidget(search)
+        search.setObjectName('fileSearch'); search.setPlaceholderText('Search by series, filename, or path…')
+        search_row = QHBoxLayout(); search_row.addWidget(search,1)
+        filters_toggle = QPushButton('Filters'); filters_toggle.setObjectName('toggleFileFilters'); filters_toggle.setCheckable(True)
+        search_row.addWidget(filters_toggle); outer.addLayout(search_row)
+        filters_panel = QWidget(); filters_panel.setObjectName('fileFiltersPanel')
+        filters_layout = QHBoxLayout(filters_panel); filters_layout.setContentsMargins(0,0,0,0)
+        category = QComboBox(); category.setObjectName('fileCategoryFilter'); category.setAccessibleName('Library tab')
+        category.addItems(['All library tabs',*LIBRARY_TYPES])
+        version = QComboBox(); version.setObjectName('fileVersionFilter'); version.setAccessibleName('Version')
+        version.addItems(['All versions','Sub','Dub','Unknown'])
+        paths = QCheckBox('Show full paths'); paths.setObjectName('fileFullPaths')
+        filters_layout.addWidget(QLabel('Library tab')); filters_layout.addWidget(category,1)
+        filters_layout.addWidget(QLabel('Version')); filters_layout.addWidget(version,1); filters_layout.addWidget(paths)
+        outer.addWidget(filters_panel); filters_panel.hide(); filters_toggle.toggled.connect(filters_panel.setVisible)
         selection = set()
         checkboxes = {}
+        cards = {}
+        categories = {int(row['id']):row['library_type'] for row in self.db.series()}
         controls = QHBoxLayout()
         select_all = QPushButton("Select shown"); select_all.setObjectName("selectShownFiles")
-        clear = QPushButton("Clear selection")
+        clear = QPushButton("Clear selection"); clear.setObjectName('clearFileSelection')
         move_selected = QPushButton("Move selected (0)…"); move_selected.setObjectName("bulkMoveFiles")
         move_selected.setEnabled(False)
-        controls.addWidget(select_all); controls.addWidget(clear); controls.addWidget(move_selected); controls.addStretch(1)
+        selection_summary = QLabel('No files selected'); selection_summary.setObjectName('fileSelectionSummary')
+        controls.addWidget(select_all); controls.addWidget(clear); controls.addWidget(selection_summary,1); controls.addWidget(move_selected)
         outer.addLayout(controls)
+        count_label = QLabel(); count_label.setObjectName('fileResultCount'); outer.addWidget(count_label)
         scroll, _, body = self._scroll()
+        scroll.setObjectName('filesList'); body.setSpacing(8)
+
+        def update_selection():
+            count = len(selection); hidden = len(selection - checkboxes.keys())
+            move_selected.setText(f'Move selected ({count})…'); move_selected.setEnabled(bool(count))
+            clear.setEnabled(bool(count))
+            selection_summary.setText(f"{count} selected" + (f' · {hidden} hidden by filters' if hidden else '') if count else 'No files selected')
+
+        def mark_card(episode_id, checked):
+            card = cards.get(episode_id)
+            if card and isValid(card):
+                card.setProperty('selected',checked); card.style().unpolish(card); card.style().polish(card)
 
         def changed(episode_id, checked):
             selection.add(episode_id) if checked else selection.discard(episode_id)
-            move_selected.setText(f"Move selected ({len(selection)})…")
-            move_selected.setEnabled(bool(selection))
+            mark_card(episode_id,checked)
+            update_selection()
 
         def select_shown():
-            for checkbox in checkboxes.values():
-                checkbox.setChecked(True)
+            selection.update(checkboxes)
+            for eid,checkbox in checkboxes.items():
+                with QSignalBlocker(checkbox): checkbox.setChecked(True)
+                mark_card(eid,True)
+            update_selection()
 
         def clear_selection():
             selection.clear()
-            for checkbox in checkboxes.values():
-                checkbox.setChecked(False)
-            move_selected.setText("Move selected (0)…"); move_selected.setEnabled(False)
+            for eid,checkbox in checkboxes.items():
+                with QSignalBlocker(checkbox): checkbox.setChecked(False)
+                mark_card(eid,False)
+            update_selection()
 
         select_all.clicked.connect(select_shown); clear.clicked.connect(clear_selection)
         move_selected.clicked.connect(lambda: self._bulk_move_episodes(sorted(selection)))
 
-        def render(text: str = "") -> None:
+        def render(*_) -> None:
             clear_layout(body)
-            checkboxes.clear()
-            rows = self.db.all_episodes(text)
-            for episode in rows:
-                card = QFrame(); card.setProperty("class", "card")
-                card_layout = QHBoxLayout(card)
-                episode_id = int(episode["id"])
-                checkbox = QCheckBox(); checkbox.setObjectName(f"fileSelect_{episode_id}")
-                checkbox.setAccessibleName(f"Select {episode['series_title']} season {episode['season']} episode {episode['episode']}")
-                checkbox.setChecked(episode_id in selection)
-                checkbox.toggled.connect(lambda checked, eid=episode_id: changed(eid, checked))
-                checkboxes[episode_id] = checkbox
-                card_layout.addWidget(checkbox)
-                description = QLabel(
-                    f"{episode['series_title']}  •  S{episode['season']:02d}E{episode['episode']:02d}  •  {episode['language']}\n{episode['path']}"
-                )
-                description.setWordWrap(True)
-                card_layout.addWidget(description, 1)
-                fix = QPushButton("Fix details")
-                fix.clicked.connect(lambda _=False, eid=int(episode["id"]): self._rename_episode(eid))
-                move = QPushButton("Move to series")
-                move.clicked.connect(lambda _=False, eid=int(episode["id"]): self._move_episode(eid))
-                delete = QPushButton("Delete"); delete.setObjectName("danger")
-                delete.clicked.connect(lambda _=False, eid=int(episode["id"]): self._delete_episode(eid))
-                card_layout.addWidget(move); card_layout.addWidget(fix); card_layout.addWidget(delete)
-                body.addWidget(card)
+            checkboxes.clear(); cards.clear()
+            rows = [row for row in self.db.all_episodes(search.text())
+                    if (category.currentIndex()==0 or categories.get(row['series_id'])==category.currentText())
+                    and (version.currentIndex()==0 or row['language']==version.currentText())]
+            groups = defaultdict(list)
+            for row in rows: groups[int(row['series_id'])].append(row)
+            count_label.setText(f"{len(rows)} file{'s' if len(rows)!=1 else ''} shown · {len(groups)} series")
+            active = int(category.currentIndex()!=0)+int(version.currentIndex()!=0)
+            filters_toggle.setText(f'Filters ({active})' if active else 'Filters')
+            select_all.setEnabled(bool(rows))
+            for series_id, files in groups.items():
+                heading = QHBoxLayout()
+                title = QLabel(files[0]['series_title']); title.setObjectName('fileGroupTitle'); title.setTextFormat(Qt.TextFormat.PlainText); title.setWordWrap(True)
+                heading.addWidget(title,1)
+                category_label = QLabel(f"{categories.get(series_id,'Anime')} · {len(files)} file{'s' if len(files)!=1 else ''}")
+                category_label.setStyleSheet(f'color:{MUTED};background:transparent;'); heading.addWidget(category_label)
+                body.addLayout(heading)
+                for episode in files:
+                    card = QFrame(); card.setObjectName('fileRow'); card.setProperty('selected',int(episode['id']) in selection)
+                    card_layout = QHBoxLayout(card); card_layout.setContentsMargins(14,12,14,12); card_layout.setSpacing(14)
+                    episode_id = int(episode['id']); cards[episode_id] = card
+                    checkbox = QCheckBox(); checkbox.setObjectName(f'fileSelect_{episode_id}'); checkbox.setProperty('fileSelection',True)
+                    checkbox.setAccessibleName(f"Select {episode['series_title']} season {episode['season']} episode {episode['episode']}")
+                    checkbox.setChecked(episode_id in selection)
+                    checkbox.toggled.connect(lambda checked, eid=episode_id: changed(eid,checked))
+                    checkboxes[episode_id] = checkbox; card_layout.addWidget(checkbox)
+                    details = QVBoxLayout(); details.setSpacing(4)
+                    slot = 'Movie' if categories.get(series_id)=='Movies' else f"S{episode['season']:02d} · Episode {episode['episode']:02d}"
+                    identity = QLabel(f"{slot} · {episode['language']} · {Path(episode['path']).suffix.lstrip('.').upper()}")
+                    identity.setStyleSheet('font-size:14px;font-weight:700;'); identity.setTextFormat(Qt.TextFormat.PlainText)
+                    details.addWidget(identity)
+                    filename = QLabel(Path(episode['path']).name); filename.setObjectName(f'fileName_{episode_id}'); filename.setTextFormat(Qt.TextFormat.PlainText)
+                    filename.setWordWrap(True); filename.setMinimumWidth(0); filename.setToolTip(episode['path']); filename.setStyleSheet(f'color:{MUTED};')
+                    details.addWidget(filename)
+                    path_label = QLabel(episode['path']); path_label.setObjectName(f'filePath_{episode_id}')
+                    path_label.setTextFormat(Qt.TextFormat.PlainText); path_label.setWordWrap(True); path_label.setStyleSheet(f'color:{MUTED};font-size:11px;')
+                    path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); path_label.setVisible(paths.isChecked())
+                    details.addWidget(path_label); card_layout.addLayout(details,1)
+                    actions = QPushButton('Actions'); actions.setObjectName(f'fileActions_{episode_id}')
+                    menu = QMenu(actions); menu.setObjectName('fileActionsMenu')
+                    for text, name, callback in [('Move to series…','moveFile','_move_episode'),('Fix details…','fixFile','_rename_episode')]:
+                        action = menu.addAction(text); action.setObjectName(f'{name}_{episode_id}')
+                        action.triggered.connect(lambda _=False,eid=episode_id,fn=callback:getattr(self,fn)(eid))
+                    menu.addSeparator()
+                    delete = menu.addAction('Delete…'); delete.setObjectName(f'deleteFile_{episode_id}')
+                    delete.triggered.connect(lambda _=False,eid=episode_id:self._delete_episode(eid))
+                    actions.setMenu(menu); card_layout.addWidget(actions); body.addWidget(card)
             if not rows:
-                body.addWidget(QLabel("No matching files."))
+                empty = QLabel('No matching files. Try another search or clear the filters.'); empty.setWordWrap(True); body.addWidget(empty)
             body.addStretch(1)
+            update_selection()
 
-        search.textChanged.connect(render)
+        search.textChanged.connect(render); category.currentIndexChanged.connect(render); version.currentIndexChanged.connect(render); paths.toggled.connect(render)
         render()
         outer.addWidget(scroll, 1)
         self._set_page(page, 5)
@@ -3007,12 +3261,16 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._start_worker(worker)
 
     def _refresh_release_schedule(self) -> None:
+        if self._closing:
+            return
         linked = self.db.linked_series()
         ids = [int(row["anilist_id"]) for row in linked]
         if not ids:
             return
         worker = Worker(release_schedule, ids)
-        worker.signals.done.connect(self._release_schedule_ready)
+        database = self.db
+        worker.signals.done.connect(lambda rows: self._release_schedule_ready(rows)
+                                    if not self._closing and database is self.db else None)
         worker.signals.failed.connect(lambda _error: None)
         self._start_worker(worker)
 
@@ -3196,7 +3454,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
 
     def _add_backup_settings(self, layout):
         title = QLabel('Library backups'); title.setProperty('settingsHeading', True); layout.addWidget(title)
-        note = QLabel('Save your organization, settings, and watch progress. Keep the last 7 daily backups; manual, pre-restore, and pre-transfer backups are retained. Video files and thumbnails stay on their drives.')
+        note = QLabel('Save your organization, settings, and watch progress. The app keeps seven daily backups and saves a snapshot before switching folders. Selecting a previous folder restores its history. Video files and thumbnails stay on their drives.')
         note.setProperty('settingsDescription', True); note.setWordWrap(True); layout.addWidget(note)
         self.backup_status = QLabel(self.backup_message); self.backup_status.setObjectName('libraryBackupStatus'); self.backup_status.setWordWrap(True); layout.addWidget(self.backup_status)
         row = QHBoxLayout(); self.backup_combo = QComboBox(); self.backup_combo.setObjectName('libraryBackupSelection')
@@ -3302,7 +3560,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         title = QLabel('Watch on your phone'); title.setProperty('settingsHeading', True)
         self.phone_state_badge = QLabel('Sharing off'); self.phone_state_badge.setObjectName('phoneStateBadge')
         heading.addWidget(title); heading.addStretch(1); heading.addWidget(self.phone_state_badge); layout.addLayout(heading)
-        description = QLabel('Share this profile’s Anime and YouTube library with your iPhone over the same home network or your iPhone hotspot.')
+        description = QLabel('Share this profile’s Anime, Movies, TV Shows, and YouTube library with your iPhone over the same home network or your iPhone hotspot.')
         description.setProperty('settingsDescription', True); description.setWordWrap(True); layout.addWidget(description)
         self.phone_enabled = QCheckBox('Enable Phone access for this session')
         self.phone_enabled.setObjectName('enablePhoneAccess'); self.phone_enabled.setChecked(self.phone_server is not None)
@@ -3467,7 +3725,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         rename = QPushButton('Rename'); rename.clicked.connect(self._rename_profile)
         row.addWidget(self.profile_combo, 1); row.addWidget(switch); row.addWidget(create); row.addWidget(rename); layout.addLayout(row)
 
-        layout = self._settings_card(library, 'Media library', 'Choose where your Anime and YouTube videos live. Transfer library copies and verifies your files while keeping watch history.')
+        layout = self._settings_card(library, 'Media library', 'Choose where your videos live. Transfer library copies and verifies your files while keeping watch history.')
         label = QLabel('Library folder'); layout.addWidget(label)
         row = QHBoxLayout(); self.library_entry = QLineEdit(str(self.library_root or ''))
         self.library_entry.setAccessibleName('Library folder'); label.setBuddy(self.library_entry)
@@ -3475,7 +3733,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         browse = QPushButton('Browse…'); browse.clicked.connect(self._choose_library)
         row.addWidget(self.library_entry, 1); row.addWidget(browse); layout.addLayout(row)
         row = QHBoxLayout()
-        save = QPushButton('Save && rescan'); save.setProperty('settingsPrimary', True); save.clicked.connect(self._save_settings)
+        save = QPushButton('Save && rescan'); save.setObjectName('saveLibraryFolder'); save.setProperty('settingsPrimary', True); save.clicked.connect(self._save_settings)
         transfer = QPushButton('Transfer library…'); transfer.setObjectName('transferLibrary')
         transfer.setEnabled(self.library_root is not None); transfer.clicked.connect(self._show_library_transfer)
         row.addWidget(save); row.addWidget(transfer); row.addStretch(1); layout.addLayout(row)
@@ -3495,8 +3753,12 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._add_phone_diagnostics(layout); phone.addStretch(1)
 
         updates = section('Updates')
-        layout = self._settings_card(updates, 'Application updates', 'Download, install, and reopen with one click. Your profiles and library stay in place.')
-        version = QLabel(f'Anime Watcher {__version__}'); version.setObjectName('settingsAppVersion')
+        managed = UPDATE_CHANNEL == "stable"
+        layout = self._settings_card(updates, 'Application updates',
+            'Download, install, and reopen with one click. Your profiles and library stay in place.' if managed
+            else 'This edition uses manual updates. Install a matching build to keep your features.')
+        label = f'Anime Watcher {__version__}' + ('' if managed else f' · {UPDATE_CHANNEL.title()}')
+        version = QLabel(label); version.setObjectName('settingsAppVersion')
         version.setStyleSheet('font-size:24px;font-weight:800;'); layout.addWidget(version)
         self.app_update_status = QLabel(self.app_update_message or self._app_update_status_text())
         self.app_update_status.setWordWrap(True); self.app_update_status.setProperty('settingsDescription', True); layout.addWidget(self.app_update_status)
@@ -3509,9 +3771,14 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         releases = QPushButton('Release notes'); releases.clicked.connect(lambda: webbrowser.open(GITHUB_RELEASES_URL))
         buttons.addWidget(self.check_update_button); buttons.addWidget(self.install_update_button); buttons.addWidget(releases); buttons.addStretch(1); layout.addLayout(buttons)
         self._refresh_app_update_button()
-        layout = self._settings_card(updates, 'Stay up to date', 'Available updates also appear on the sidebar’s Update button.')
+        if managed:
+            layout = self._settings_card(updates, 'Stay up to date', 'Available updates also appear on the sidebar’s Update button.')
+        else:
+            self.check_update_button.hide()
+            releases.hide()
         self.app_update_auto_check = QCheckBox('Check automatically at startup and every 6 hours')
-        self.app_update_auto_check.setChecked(bool(self.db.setting('app_update_auto_check', True)))
+        self.app_update_auto_check.setChecked(managed and bool(self.db.setting('app_update_auto_check', True)))
+        self.app_update_auto_check.setVisible(managed)
         self.app_update_auto_check.toggled.connect(lambda checked: self.db.set_setting('app_update_auto_check', checked))
         layout.addWidget(self.app_update_auto_check); updates.addStretch(1)
 
@@ -3607,6 +3874,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         profile_id = str(self.profile_combo.currentData() or "")
         if not profile_id or profile_id == self.profile_manager.active.id:
             return
+        self._anilist_verification = None
+        self._anilist_pending.clear()
         self._save_progress(stop=True)
         self._stop_phone_access()
         self.db.close()
@@ -3643,6 +3912,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._shortcut_feedback('Default shortcuts restored in the form. Click Save shortcuts to apply them.')
 
     def _app_update_status_text(self) -> str:
+        if UPDATE_CHANNEL != "stable":
+            return "Public updates are disabled for this edition."
         if self.staged_app_update is not None:
             return f"Anime Watcher {self.staged_app_update.release.version} is downloaded and ready to install."
         if self.available_app_update is not None:
@@ -3701,6 +3972,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             button.setText(f"Download & install {self.available_app_update.version}")
 
     def _auto_check_for_app_update(self) -> None:
+        if UPDATE_CHANNEL != "stable":
+            return
         if (self._closing or not bool(self.db.setting("app_update_auto_check", True))
                 or self.app_update_check_in_progress or self.app_update_download_in_progress
                 or self.staged_app_update is not None or time.time() < self._app_update_retry_at):
@@ -3710,6 +3983,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             self._check_for_app_update(manual=False)
 
     def _check_for_app_update(self, manual: bool = True) -> None:
+        if UPDATE_CHANNEL != "stable":
+            return
         if self.app_update_download_in_progress or self.staged_app_update is not None:
             return
         if self.app_update_check_in_progress:
@@ -3728,6 +4003,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
 
     def _app_update_check_ready(self, release, manual: bool) -> None:
         self.app_update_check_in_progress = False
+        if UPDATE_CHANNEL != "stable":
+            return
         if self.app_update_download_in_progress or self.staged_app_update is not None:
             return
         self.app_update_phase = ""
@@ -3760,6 +4037,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._refresh_app_update_button()
 
     def _start_app_update_download(self) -> None:
+        if UPDATE_CHANNEL != "stable":
+            return
         if self.library_transfer_job is not None:
             return
         if self.app_update_download_in_progress:
@@ -3804,6 +4083,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._install_staged_app_update()
 
     def _install_staged_app_update(self) -> None:
+        if UPDATE_CHANNEL != "stable":
+            return
         staged = self.staged_app_update
         if staged is None or self.app_update_download_in_progress:
             return
@@ -3845,16 +4126,23 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.close()
 
     def _report_pending_app_update(self) -> None:
+        if UPDATE_CHANNEL != "stable":
+            return
         receipt = read_update_receipt()
         if not receipt:
             return
         mark_update_receipt_reported(receipt)
         if receipt.get("success"):
+            cleanup = Worker(cleanup_confirmed_update, receipt)
+            cleanup.signals.failed.connect(lambda _error: self._set_app_update_status(
+                "Update installed. Some temporary files are still in use and were kept."))
+            self._start_worker(cleanup)
             self.app_update_phase = "complete"
             self._set_app_update_status(f"Updated to Anime Watcher {receipt.get('version', __version__)} successfully.")
         else:
             self.app_update_phase = "error"
-            self._set_app_update_status(f"Update rolled back; previous version restored. {receipt.get('error', 'Unknown update error')}")
+            detail = "Update rolled back. Previous version restored." if receipt.get("rolled_back") else "Update did not complete."
+            self._set_app_update_status(f"{detail} {receipt.get('error', 'Unknown update error')}")
         self._refresh_app_update_button()
 
     def _open_anilist_authorization(self) -> None:
@@ -3866,28 +4154,50 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.anilist_status.setText("Authorize in the browser, then paste the returned token here.")
 
     def _connect_anilist(self) -> None:
+        self._anilist_verification = None
         client_id = self.anilist_client_id.text().strip()
         token = self.anilist_token.text().strip()
         if not client_id.isdigit() or not token:
             return QMessageBox.warning(self, "AniList details required", "Enter your client ID and access token.")
         self.anilist_status.setText("Verifying AniList account…")
+        # The database object also changes on a restore or portable profile switch.
+        request = (self.db, object())
+        self._anilist_verification = request
+
+        def finish(account=None, error=""):
+            if self._closing or request is not self._anilist_verification or request[0] is not self.db:
+                return
+            self._anilist_verification = None
+            if account is None:
+                if isValid(self.anilist_status):
+                    self.anilist_status.setText(error)
+                return
+            self._anilist_connected(account, token, client_id)
+
         worker = Worker(viewer, token)
-        worker.signals.done.connect(lambda account, secret=token, cid=client_id: self._anilist_connected(account, secret, cid))
-        worker.signals.failed.connect(lambda error: self.anilist_status.setText(error))
+        worker.signals.done.connect(finish)
+        worker.signals.failed.connect(lambda error: finish(error=error))
         self._start_worker(worker)
 
     def _anilist_connected(self, account: dict, token: str, client_id: str) -> None:
         try:
             protected = protect_secret(token)
         except Exception as exc:
-            return self.anilist_status.setText(f"Could not protect the token: {exc}")
+            if isValid(self.anilist_status):
+                self.anilist_status.setText(f"Could not protect the token: {exc}")
+            return
+        self._anilist_pending.clear()
         self.db.set_setting("anilist_token_protected", protected)
         self.db.set_setting("anilist_client_id", client_id)
         self.db.set_setting("anilist_viewer_name", account.get("name", "Connected"))
-        self.anilist_token.clear()
-        self.anilist_status.setText(f"Connected as {account.get('name', 'AniList user')}")
+        if isValid(self.anilist_token) and self.anilist_token.text().strip() == token:
+            self.anilist_token.clear()
+        if isValid(self.anilist_status):
+            self.anilist_status.setText(f"Connected as {account.get('name', 'AniList user')}")
 
     def _disconnect_anilist(self) -> None:
+        self._anilist_verification = None
+        self._anilist_pending.clear()
         self.db.set_setting("anilist_token_protected", "")
         self.db.set_setting("anilist_viewer_name", "")
         self.anilist_token.clear()
@@ -3900,17 +4210,48 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if not selected:
             return QMessageBox.warning(self, "Library folder required", "Choose a folder before saving.")
         candidate = Path(selected)
+        if not candidate.is_absolute() or not candidate.is_dir():
+            return QMessageBox.warning(self, "Library folder unavailable",
+                                       "Choose an existing folder. Use Browse to create a new one or reconnect the drive.")
+        candidate = Path(os.path.abspath(candidate))
         if self.profile_manager.portable() and candidate != self.library_root:
             return QMessageBox.warning(self, 'Portable library selected', 'Use local copy only before selecting a different library, or open the portable library at its new location.')
         try:
-            candidate.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return QMessageBox.critical(self, "Invalid folder", str(exc))
-        self._stop_phone_access()
+            current = self.db.all_episodes()
+            if candidate == self.library_root:
+                missing = sum(not Path(row['path']).is_file() for row in current)
+                if missing:
+                    answer = QMessageBox.question(self, "Remove missing entries?",
+                        f"{missing:,} video entries are missing. Save a backup and remove these entries from the index?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    backup_library(self.db, self.data_root, self.profile_manager.active.id, kind='before-rescan')
+                return self._scan()
+
+            prepared = self.db.prepare_library_scan(candidate, strict=True)
+            if self.library_root:
+                answer = QMessageBox.question(self, "Switch library folders?",
+                    f"Found {len(prepared[0]):,} videos in {candidate}.\n\n"
+                    f"Switching will take {len(current):,} current entries out of view. Their watch history and "
+                    "favorites will be saved for when you return. No media files will move.\n\nSwitch folders?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.library_entry.setText(str(self.library_root))
+                    return
+            if self._restore_busy():
+                return QMessageBox.information(self, "Library busy", "Wait for active library work to finish, then save again.")
+            self._save_progress(stop=True)
+            self._stop_phone_access()
+            stats = switch_library_root(self.db, candidate, prepared, self.data_root, self.profile_manager.active.id)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            return QMessageBox.critical(self, "Library refresh failed", str(exc))
         self.library_root = candidate
-        self.db.set_setting("library_root", str(candidate))
+        self.metadata_attempted.clear()
+        self._watch_snapshot = self._watch_key = None
+        self.library_entry.setText(str(candidate))
         self.sidebar_status.setText(str(candidate))
-        self._scan()
+        QMessageBox.information(self, "Library refreshed", f"Found {stats['files']} videos.")
 
     def _open_custom_provider(self) -> None:
         url = self.provider_entry.text().strip()
@@ -4063,6 +4404,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             target.addItem(series["display_title"] or series["title"], series["title"])
         current = self.db.get_series(int(row["series_id"]))
         target.setCurrentIndex(target.findData(current["title"]))
+        category = QComboBox(); category.setObjectName('moveLibraryTab'); category.addItems(LIBRARY_TYPES)
+        category.setCurrentText(current['library_type'])
         season = QSpinBox(); season.setRange(0, 999)
         number = QSpinBox(); number.setRange(0, 9999)
         source_title = str(read_youtube_metadata(row["path"]).get("title") or video_title(Path(row["path"]).stem))
@@ -4074,6 +4417,10 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         def update_slot():
             title = selected_title()
             existing = next((series for series in self.db.series() if series["title"] == title), None)
+            category.setCurrentText(existing['library_type'] if existing else current['library_type'])
+            if existing and existing['id'] == current['id']:
+                season.setValue(int(row['season'])); number.setValue(int(row['episode']))
+                return
             episodes = [episode for episode in self.db.episodes(existing["id"]) if int(episode["id"]) != episode_id] if existing else []
             suggested_season, suggested_episode = suggested_slot(source_title, episodes, int(row["season"]))
             season.setValue(suggested_season)
@@ -4082,6 +4429,9 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         target.currentTextChanged.connect(update_slot)
         update_slot()
         form.addRow("Series", target)
+        form.addRow('Library tab', category)
+        scope = QLabel('Library tab applies to the entire destination series. Keep the same series and episode to change only its tab.')
+        scope.setWordWrap(True); form.addRow(scope)
         form.addRow("Season", season)
         form.addRow("Episode", number)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -4092,10 +4442,13 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if self.current_episode_id == episode_id:
             self._save_progress(stop=True)
         try:
-            target_id = move_library_episode(self.db, root, episode_id, selected_title(), season.value(), number.value())
+            if selected_title() == current['title'] and (season.value(), number.value()) == (row['season'], row['episode']):
+                target_id = current['id']
+            else:
+                target_id = move_library_episode(self.db, root, episode_id, selected_title(), season.value(), number.value())
         except Exception as exc:
             return QMessageBox.critical(self, "Move failed", str(exc))
-        self.show_series(target_id)
+        self._show_moved_series(target_id, category.currentText())
 
     def _bulk_move_episodes(self, episode_ids) -> None:
         root = self._require_library()
@@ -4113,14 +4466,27 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             target.addItem(series["display_title"] or series["title"], series["title"])
         current = self.db.get_series(int(rows[0]["series_id"]))
         target.setCurrentIndex(target.findData(current["title"]))
+        category = QComboBox(); category.setObjectName('moveLibraryTab'); category.addItems(LIBRARY_TYPES)
+        category.setCurrentText(current['library_type'])
+        category.setToolTip('The Library tab applies to the entire destination series, including its other episodes.')
+        def update_category():
+            index = target.currentIndex()
+            title = target.currentData() if index >= 0 and target.currentText() == target.itemText(index) else target.currentText().strip()
+            existing = self.db.series_for_title(title)
+            category.setCurrentText(existing['library_type'] if existing else current['library_type'])
+        target.currentTextChanged.connect(update_category)
         same_season = QCheckBox("Set season for all selected episodes"); same_season.setObjectName("bulkSetSeason")
-        same_season.setChecked(True)
+        same_season.setChecked(len({row['season'] for row in rows}) == 1)
         season = QSpinBox(); season.setObjectName("bulkMoveSeason"); season.setRange(0, 999); season.setValue(int(rows[0]["season"]))
+        season.setEnabled(same_season.isChecked())
         same_season.toggled.connect(season.setEnabled)
         renumber = QCheckBox("Renumber episodes in order, starting at"); renumber.setObjectName("bulkRenumber")
         first = QSpinBox(); first.setObjectName("bulkFirstEpisode"); first.setRange(0, 9999); first.setValue(1); first.setEnabled(False)
         renumber.toggled.connect(first.setEnabled)
-        form.addRow("Series", target); form.addRow(same_season, season); form.addRow(renumber, first)
+        form.addRow("Series", target); form.addRow('Library tab', category)
+        scope = QLabel('Library tab applies to the entire destination series. Keep the same series, seasons, and episode numbers to change only its tab.')
+        scope.setWordWrap(True); form.addRow(scope)
+        form.addRow(same_season, season); form.addRow(renumber, first)
         layout.addLayout(form)
         controls = QHBoxLayout()
         filter_season = QComboBox(); filter_season.addItem("All source seasons", None)
@@ -4150,16 +4516,26 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             value = filter_season.currentData()
             return [int(row["id"]) for row in rows if boxes[int(row["id"])].isChecked() and (value is None or row["season"] == value)]
 
+        def unchanged_slots(ids):
+            return selected_title() == current['title'] and not renumber.isChecked() and all(
+                row['series_id'] == current['id'] and (not same_season.isChecked() or row['season'] == season.value())
+                for row in rows if row['id'] in ids)
+
         def update_preview():
             source_season = filter_season.currentData()
             for row in rows:
                 boxes[int(row["id"])].setVisible(source_season is None or row["season"] == source_season)
             try:
+                ids = selected_ids()
+                if ids and unchanged_slots(ids):
+                    preview.setText(f"{len(ids)} files → {selected_title()} · {category.currentText()}\nFiles, seasons, episode numbers, and watch progress stay in place.")
+                    save.setEnabled(True)
+                    return
                 plans = plan_library_episode_moves(self.db, root, selected_ids(), selected_title(),
                     season.value() if same_season.isChecked() else None, first.value() if renumber.isChecked() else None)
                 slots = sorted({(plan.season, plan.episode) for plan in plans})
                 example = plans[0].destination.relative_to(root)
-                preview.setText(f"{len(plans)} files / {len(slots)} episodes → {selected_title()}\nExample: {example}")
+                preview.setText(f"{len(plans)} files / {len(slots)} episodes → {selected_title()} · {category.currentText()}\nExample: {example}")
                 save.setEnabled(True)
             except Exception as exc:
                 preview.setText(str(exc)); save.setEnabled(False)
@@ -4184,6 +4560,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         target.currentTextChanged.connect(update_preview); season.valueChanged.connect(update_preview)
         first.valueChanged.connect(update_preview); renumber.toggled.connect(update_preview)
         same_season.toggled.connect(update_preview); filter_season.currentIndexChanged.connect(update_preview)
+        category.currentTextChanged.connect(update_preview)
         buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject)
         update_preview()
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -4194,11 +4571,22 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if self.current_episode_id in ids:
             self._save_progress(stop=True)
         try:
-            target_id = move_library_episodes(self.db, root, ids, selected_title(),
-                season.value() if same_season.isChecked() else None, first.value() if renumber.isChecked() else None)
+            if unchanged_slots(ids):
+                target_id = current['id']
+            else:
+                target_id = move_library_episodes(self.db, root, ids, selected_title(),
+                    season.value() if same_season.isChecked() else None, first.value() if renumber.isChecked() else None)
         except Exception as exc:
             return QMessageBox.critical(self, "Bulk move failed", str(exc))
-        self.show_series(target_id)
+        self._show_moved_series(target_id, category.currentText())
+
+    def _show_moved_series(self, series_id, library_type):
+        series = self.db.get_series(series_id)
+        if series['library_type'] != library_type:
+            self._move_series_library_tab(series_id, library_type)
+        else:
+            self.db.set_setting('library_tab', library_type)
+            self.show_series(series_id)
 
     def _rename_series(self, series_id: int) -> None:
         series = self.db.get_series(series_id)
@@ -4206,7 +4594,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if not series or root is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle("Rename series" if series["library_type"] == "YouTube" else "Rename anime")
+        dialog.setWindowTitle('Rename movie' if series['library_type'] == 'Movies' else 'Rename anime' if series['library_type'] == 'Anime' else 'Rename series')
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Rename the series and all episode files. Watch progress stays attached."))
         entry = QLineEdit(series["title"])
@@ -4226,16 +4614,22 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             plans = rename_series_files(self.db.episodes(series_id), root, entry.text().strip())
             clean_title = next(iter(plans.values()))[1].relative_to(root).parts[0]
             self.db.rename_series(series_id, clean_title, {eid: dst for eid, (_, dst) in plans.items()})
-            self.db.scan_library(root)
         except Exception as exc:
             if plans:
                 try:
                     rollback_series_files(plans, root)
                 except OSError:
                     pass
-            return QMessageBox.critical(self, "Anime rename failed", str(exc))
+            return QMessageBox.critical(self, "Rename failed", str(exc))
+        try:
+            self.db.scan_library(root)
+        except Exception as exc:
+            # The database and files are already committed. Never undo just one.
+            self.show_series(series_id)
+            return QMessageBox.critical(self, "Renamed, refresh failed",
+                                        f"The files were renamed. Retry Refresh library.\n{exc}")
         self.show_series(series_id)
-        QMessageBox.information(self, "Anime renamed", f"Renamed to {clean_title}. Poster and details are refreshing.")
+        QMessageBox.information(self, "Renamed", f"Renamed to {clean_title}. Poster and details are refreshing.")
         self._refresh_metadata(series_id, clean_title)
 
     def _rename_episode(self, episode_id: int) -> None:
@@ -4271,11 +4665,15 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             destination = rename_episode_file(source, root, title.text().strip(), season.value(), number.value(), language.currentText())
             clean_title = destination.relative_to(root).parts[0]
             target_series = self.db.relocate_episode(episode_id, destination, clean_title, season.value(), number.value(), language.currentText())
-            self.db.scan_library(root)
         except Exception as exc:
             if destination is not None and destination != source and destination.exists() and not source.exists():
                 move_episode_bundle(destination, source, root)
             return QMessageBox.critical(self, "Rename failed", str(exc))
+        try:
+            self.db.scan_library(root)
+        except Exception as exc:
+            QMessageBox.critical(self, "Renamed, refresh failed",
+                                 f"The file was renamed. Retry Refresh library.\n{exc}")
         self.show_series(target_series)
 
     def _delete_episode(self, episode_id: int) -> None:
@@ -4302,20 +4700,20 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if not series or series["library_type"] == "YouTube":
             return
         lookup_title = title or series["title"]
-        worker = Worker(fetch_metadata, lookup_title, self.data_root / "posters")
-        worker.signals.done.connect(lambda data, database=self.db.path, expected=series["title"]: self._metadata_ready(series_id, data, database, expected))
+        worker = Worker(fetch_metadata, lookup_title, self.data_root / "posters", series['library_type'])
+        worker.signals.done.connect(lambda data, database=self.db.path, expected=series["title"], category=series['library_type']: self._metadata_ready(series_id, data, database, expected, category))
         worker.signals.failed.connect(lambda error: QMessageBox.warning(self, "Metadata lookup failed", error))
         self._start_worker(worker)
 
-    def _metadata_ready(self, series_id: int, data: dict, database=None, expected_title=None) -> None:
+    def _metadata_ready(self, series_id: int, data: dict, database=None, expected_title=None, expected_type='Anime') -> None:
         if self._closing:
             return
         owner = self.db if database is None or self.db.path == database else LibraryDatabase(database) if Path(database).is_file() else None
         try:
             series = owner.get_series(series_id) if owner else None
-            if not series or series["library_type"] == "YouTube" or expected_title is not None and series["title"] != expected_title:
+            if not series or series['library_type'] != expected_type or expected_title is not None and series["title"] != expected_title:
                 return
-            owner.update_metadata(series_id, data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"))
+            owner.update_metadata(series_id, data["title"], data["synopsis"], data["poster_path"], data["id"], data.get("year"), provider=data.get('provider'), source_url=data.get('source_url'))
             for key in list(self.download_metadata):
                 if key[0] == owner.path and key[2] == series["title"].casefold():
                     self.download_metadata[key] = data
@@ -4350,13 +4748,13 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             worker.signals.done.connect(lambda data: self._catalog_artwork_ready(key, title, data))
             worker.signals.failed.connect(lambda _error: self._render_catalog_artwork(key))
         else:
-            missing = [row for row in self.db.series(library_type="Anime") if (not row["metadata_updated"] or not row["metadata_year_checked"]) and (self.db.path, int(row["id"])) not in self.metadata_attempted]
+            missing = [row for row in self.db.series() if row['library_type'] != 'YouTube' and (not row["metadata_updated"] or not row["metadata_year_checked"]) and (self.db.path, int(row["id"])) not in self.metadata_attempted]
             if not missing:
                 return
             series = missing[0]
             self.metadata_attempted.add((self.db.path, int(series["id"])))
-            worker = Worker(fetch_metadata, series["title"], self.data_root / "posters")
-            worker.signals.done.connect(lambda data, sid=int(series["id"]), database=self.db.path, expected=series["title"]: self._metadata_ready(sid, data, database, expected))
+            worker = Worker(fetch_metadata, series["title"], self.data_root / "posters", series['library_type'])
+            worker.signals.done.connect(lambda data, sid=int(series["id"]), database=self.db.path, expected=series["title"], category=series['library_type']: self._metadata_ready(sid, data, database, expected, category))
         self.metadata_lookup_in_progress = True
         worker.signals.done.connect(lambda _data: self._metadata_lookup_finished())
         worker.signals.failed.connect(lambda _error: self._metadata_lookup_finished())
@@ -4406,7 +4804,8 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.player_top.setObjectName("playerTop")
         top_layout = QHBoxLayout(self.player_top)
         back = QPushButton("‹  BACK")
-        back.clicked.connect(self.show_library)
+        back.setObjectName("playerBack")
+        back.clicked.connect(self._back_from_player)
         self.player_title = QLabel("")
         self.player_title.setStyleSheet("font-size:18px;font-weight:800;")
         self.player_meta = QLabel("")
@@ -4535,7 +4934,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.speed_combo.currentTextChanged.connect(lambda text: self.player.set_rate(float(text.rstrip("×"))))
         settings_layout.addRow("Playback speed", self.speed_combo)
         self.autoplay_check = QCheckBox("Play next episode automatically")
-        self.autoplay_check.setChecked(True)
+        self.autoplay_check.setChecked(self.autoplay_enabled)
         self.autoplay_check.toggled.connect(self._set_autoplay)
         settings_layout.addRow("", self.autoplay_check)
         markers = QPushButton('Edit intro / outro markers'); markers.setObjectName('editCustomSkipMarkers')
@@ -4576,6 +4975,18 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.controls_visible = False
         return page
 
+    def _back_from_player(self) -> None:
+        episode = self.db.episode(self.current_episode_id) if self.current_episode_id else None
+        if self.isFullScreen():
+            self._toggle_fullscreen()
+        if episode is None:
+            self.show_library()
+            return
+        self.show_series(
+            int(episode["series_id"]),
+            scroll_to_episode=(int(episode["season"]), int(episode["episode"])),
+        )
+
     def play_episode(self, episode_id: int, start_ms: int | None = None) -> None:
         if self.library_transfer_job is not None:
             return
@@ -4596,6 +5007,10 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
 
     def _load_episode(self, episode, position: int) -> None:
         self.current_episode_id = int(episode["id"])
+        self._playback_session = (self.current_episode_id, object())
+        self._playback_failed = False
+        self._resume_pending = False
+        self._position_observed = False
         self.current_video_path = str(episode["path"])
         self.known_duration_ms = int(episode["duration_ms"] or 0)
         self.last_saved = position
@@ -4647,8 +5062,11 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.subtitle_delay.blockSignals(False)
         self.subtitle_status.clear()
         self.player.play(self.current_video_path)
+        if self._playback_failed:
+            return
         self._resume_when_ready(position, 0)
-        QTimer.singleShot(1400, self._load_tracks)
+        session = self._playback_session
+        QTimer.singleShot(1400, self, lambda: self._load_tracks() if session is self._playback_session else None)
         intro_worker = Worker(probe_chapter_ranges, self.current_video_path)
         intro_worker.signals.done.connect(lambda result, token=intro_token: self._intro_ready(token, result))
         self._start_worker(intro_worker)
@@ -4661,22 +5079,33 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self._show_controls()
 
     def _playback_error(self, message: str) -> None:
-        if not self.current_episode_id or not message:
+        if not self.current_episode_id:
             return
-        self.player_meta.setText(f"PLAYBACK ERROR  •  {message}")
+        self._playback_failed = True
+        self._playback_session = None
+        self.player_meta.setText(f"PLAYBACK ERROR  •  {message or 'Could not load media'}")
         self._show_controls()
 
     def _resume_when_ready(self, position: int, attempt: int) -> None:
-        if not self.current_episode_id:
+        if not self.current_episode_id or self._playback_failed:
             return
         duration = self.player.duration()
         if duration > 0 or attempt >= 40:
+            self._resume_pending = False
             if duration > 0:
                 self.known_duration_ms = duration
+                self._position_observed = not position
             if position:
                 self.player.seek(position)
             return
-        QTimer.singleShot(50, lambda: self._resume_when_ready(position, attempt + 1))
+        self._resume_pending = bool(position)
+        session = self._playback_session
+
+        def retry():
+            if session is self._playback_session:
+                self._resume_when_ready(position, attempt + 1)
+
+        QTimer.singleShot(50, self, retry)
 
     def _variant_changed(self, label: str) -> None:
         episode_id = self.variant_map.get(label)
@@ -5314,9 +5743,11 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         self.play_episode(int(next_episode["id"]), 0)
 
     def _player_tick(self) -> None:
-        if not self.current_episode_id:
+        if not self.current_episode_id or self._playback_failed or self._resume_pending:
             return
         position = self.player.time()
+        if position > 0:
+            self._position_observed = True
         duration = self.player.duration() or self.known_duration_ms
         if duration > 0:
             self.known_duration_ms = duration
@@ -5332,7 +5763,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if position - self.last_saved >= 10000:
             self.db.save_progress(self.current_episode_id, position, duration)
             self.last_saved = position
-            if duration > 0 and (position / duration >= 0.90 or duration - position < 120000):
+            if playback_complete(position, duration):
                 self._sync_anilist_progress(self.current_episode_id)
         if self.autoplay_enabled and duration > 0 and position >= duration - 1500:
             self._change_episode(1)
@@ -5343,7 +5774,7 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
             return
         series = self.db.get_series(int(episode["series_id"]))
         token = self._anilist_token_value()
-        if not series or not series["anilist_id"] or not token:
+        if not series or series['library_type'] != 'Anime' or not series["anilist_id"] or not token:
             return
         synced = self.db.setting("anilist_synced_progress", {})
         if not isinstance(synced, dict):
@@ -5352,27 +5783,60 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         progress = int(episode["episode"])
         if int(synced.get(key, 0)) >= progress:
             return
-        synced[key] = progress
-        self.db.set_setting("anilist_synced_progress", synced)
+        owner = (self.db, series["id"])
+        media_id = int(series["anilist_id"])
+        pending = self._anilist_pending.get(owner)
+        if pending and pending[0] == media_id and pending[1] >= progress:
+            return
         list_settings = self.db.setting("anilist_list_settings", {})
         saved = list_settings.get(key, {}) if isinstance(list_settings, dict) else {}
-        status = "COMPLETED" if series["release_status"] == "FINISHED" and progress >= max(1, len({int(row['episode']) for row in self.db.episodes(int(series['id']))})) else "CURRENT"
+        # One AniList link cannot disambiguate repeated episode numbers across
+        # multiple seasons. Never infer a show's length from local file counts.
+        complete = (
+            series["release_status"] == "FINISHED"
+            and progress == series["anilist_episodes"]
+            and len({row["season"] for row in self.db.episodes(series["id"])}) == 1
+        )
+        status = "COMPLETED" if complete else "CURRENT"
         score = float(saved.get("score", 0)) or None
-        worker = Worker(save_list_entry, token, int(series["anilist_id"]), progress, status, score)
-        worker.signals.failed.connect(lambda error, sid=int(series["id"]), value=progress: self._anilist_sync_failed(sid, value, error))
-        self._start_worker(worker)
+        request = (media_id, progress)
+        self._anilist_pending[owner] = request
 
-    def _anilist_sync_failed(self, series_id: int, progress: int, error: str) -> None:
-        synced = self.db.setting("anilist_synced_progress", {})
-        if isinstance(synced, dict) and int(synced.get(str(series_id), 0)) == progress:
-            synced.pop(str(series_id), None)
-            self.db.set_setting("anilist_synced_progress", synced)
-        self.db.add_notification("anilist-error", "AniList sync needs attention", error, series_id, f"anilist-error|{series_id}|{progress}|{error}")
+        def finished(error=None):
+            if self._anilist_pending.get(owner) is not request:
+                return
+            del self._anilist_pending[owner]
+            database, series_id = owner
+            if self._closing or database is not self.db:
+                return
+            current = database.get_series(series_id)
+            if not current or current["anilist_id"] != media_id:
+                return
+            if error is not None:
+                database.add_notification("anilist-error", "AniList sync needs attention", error, series_id,
+                                          f"anilist-error|{series_id}|{progress}|{error}")
+                return
+            # Record only acknowledged progress, preserving other in-flight series.
+            values = database.setting("anilist_synced_progress", {})
+            if not isinstance(values, dict):
+                values = {}
+            values[key] = progress
+            database.set_setting("anilist_synced_progress", values)
+
+        worker = Worker(save_list_entry, token, media_id, progress, status, score)
+        worker.signals.done.connect(lambda _result: finished())
+        worker.signals.failed.connect(finished)
+        self._start_worker(worker)
 
     def _save_progress(self, stop: bool) -> None:
         if self.current_episode_id:
-            self.db.save_progress(self.current_episode_id, self.player.time(), self.known_duration_ms or self.player.duration())
+            position = self.player.time()
+            # An unloaded or failed backend reports zero even when the user had a
+            # saved position. A real seek back to zero is valid after playback.
+            if not self._playback_failed and not self._resume_pending and (position > 0 or self._position_observed):
+                self.db.save_progress(self.current_episode_id, position, self.known_duration_ms or self.player.duration())
             if stop:
+                self._playback_session = None
                 self._clear_external_subtitles()
                 self.current_episode_id = None
                 self.current_video_path = None
@@ -5439,14 +5903,16 @@ class AnimeWatcherWindow(ExperienceUi, QMainWindow):
         if self.import_job is not None:
             self.import_message = 'Finishing the verified import before closing…'; self._render_import_status()
             QTimer.singleShot(250, self.close); event.ignore(); return
+        # A failed portable sync can still cancel the close. Keep active and queued
+        # downloads usable until the user actually commits to leaving.
+        self._save_progress(stop=True)
+        if not self._experience_can_close():
+            event.ignore(); return
         self.download_queue.stop()
         if any(runtime["dialog"].worker and runtime["dialog"].worker.isRunning() for runtime in self.wco_downloads.values()):
             QTimer.singleShot(250, self.close)
             event.ignore()
             return
-        self._save_progress(stop=True); self._save_download_snapshot()
-        if not self._experience_can_close():
-            event.ignore(); return
         self._closing = True
         self._stop_phone_access()
         self.catalog_quality_timer.stop()

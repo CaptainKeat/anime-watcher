@@ -2,9 +2,11 @@ import io
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from anime_watcher.downloader import download_authorized_file
+from anime_watcher.organizer import move_exclusive
 
 
 class Response(io.BytesIO):
@@ -19,6 +21,39 @@ class Response(io.BytesIO):
 
 
 class DirectDownloadTests(unittest.TestCase):
+    def test_two_finishing_downloads_with_the_same_filename_keep_both_payloads(self):
+        barrier = threading.Barrier(2)
+        def complete_together(source, target):
+            if target.name == "Show - S01E01.mp4":
+                barrier.wait(timeout=5)
+            move_exclusive(source, target)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def download(key):
+                return download_authorized_file(f"https://example.com/{key}.mp4", root / key, root / "library")
+            def respond(request, **kwargs):
+                return Response(request.full_url.encode())
+            with patch("urllib.request.urlopen", respond), patch("anime_watcher.downloader.probe_video_size", return_value=(1280,720)), \
+                    patch("anime_watcher.organizer.move_exclusive", complete_together), ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(download, ("A", "B")))
+            self.assertEqual(len({r.destination for r in results}), 2)
+            self.assertEqual([r.destination.read_bytes() for r in results],
+                             [b"https://example.com/A.mp4", b"https://example.com/B.mp4"])
+            self.assertTrue(all(r.status == "moved" and not r.source.exists() for r in results))
+
+    def test_empty_and_non_video_downloads_stay_out_of_the_library(self):
+        for payload in (b"", b"<html>File expired</html>"):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp, \
+                    patch("urllib.request.urlopen", return_value=Response(payload)), \
+                    patch("anime_watcher.downloader.probe_video_size", return_value=(0,0)) as probe:
+                root = Path(tmp)
+                with self.assertRaisesRegex(ValueError, "empty file|video stream"):
+                    download_authorized_file("https://example.com/video.mp4",root,root/"library")
+                self.assertEqual(probe.call_count, int(bool(payload)))
+                self.assertFalse((root/"library").exists())
+                self.assertEqual((root/"Show.S01E01.mp4.part").read_bytes(), payload)
+
     def test_cancel_keeps_partial_and_does_not_import(self):
         cancel=threading.Event()
         with tempfile.TemporaryDirectory() as tmp,patch('urllib.request.urlopen',return_value=Response(b'x'*2000000)),patch('anime_watcher.downloader.organize_file') as organize:
@@ -35,7 +70,8 @@ class DirectDownloadTests(unittest.TestCase):
             organize.assert_not_called()
 
     def test_server_filename_cannot_escape_download_directory(self):
-        with tempfile.TemporaryDirectory() as tmp,patch('urllib.request.urlopen',return_value=Response(b'video',filename='../Show.S01E01.mp4')),patch('anime_watcher.downloader.organize_file') as organize:
+        with tempfile.TemporaryDirectory() as tmp,patch('urllib.request.urlopen',return_value=Response(b'video',filename='../Show.S01E01.mp4')),patch('anime_watcher.downloader.organize_file') as organize, \
+                patch('anime_watcher.downloader.probe_video_size',return_value=(1280,720)):
             folder=Path(tmp)/'download'
             download_authorized_file('https://example.com/video.mp4',folder,Path(tmp)/'library')
             self.assertEqual(organize.call_args.args[0],folder/'Show.S01E01.mp4')

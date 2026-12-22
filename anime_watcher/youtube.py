@@ -11,13 +11,37 @@ from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
-from .organizer import VIDEO_EXTENSIONS, MoveResult, organize_file
+from .organizer import VIDEO_EXTENSIONS, MoveResult, move_exclusive, organize_file
 from .preview import find_ffmpeg
 from .youtube_library import read_youtube_metadata, youtube_destination, youtube_metadata_path
 
 
 QUALITIES = {"best": None, "1080p": 1080, "720p": 720, "480p": 480}
 _IMPORT_LOCK = threading.Lock()
+
+
+def youtube_error_message(error, *, playlist=False):
+    """Keep upstream diagnostics out of download cards and saved history."""
+    lower = str(error).casefold()
+    if "drm" in lower and ("protected" in lower or "only images" in lower):
+        return "This YouTube video is DRM protected. The app cannot download its video streams."
+    if any(term in lower for term in ("timed out", "timeout", "network", "connection", "http error 429")):
+        return "YouTube could not be reached. Check your network and try again later."
+    if playlist:
+        if "no available videos" in lower:
+            return "This playlist has no available videos."
+        return "This playlist is unavailable. Choose another public YouTube playlist."
+    if "live or upcoming" in lower:
+        return "This video is live or upcoming. Download it after the broadcast finishes."
+    if "already exists" in lower:
+        return "The selected episode already exists. Choose a different episode number."
+    if "original library folder" in lower or "library database" in lower:
+        return "The original library folder or database is unavailable. Check your profile and drive."
+    if "disk" in lower or "no space left" in lower:
+        return "The video could not be saved to disk. Check the drive and available space."
+    if "library refresh failed" in lower:
+        return "The video was saved, but the library refresh failed. Try Refresh library."
+    return "This video is unavailable. Choose another public YouTube video."
 
 
 def _thumbnail_address(url):
@@ -115,13 +139,16 @@ def preview_youtube_playlist(value: str):
     options = dict(extract_flat='in_playlist', skip_download=True, ignoreerrors=True, quiet=True,
                    logger=_QuietLogger(), socket_timeout=15, retries=1, extractor_retries=1,
                    playlistend=500)
-    with YoutubeDL(options) as downloader:
-        info = downloader.extract_info(url, download=False)
+    try:
+        with YoutubeDL(options) as downloader:
+            info = downloader.extract_info(url, download=False)
+    except Exception as exc:
+        raise RuntimeError(youtube_error_message(exc, playlist=True)) from None
     if not info or info.get('_type') not in {'playlist', 'multi_video'}:
         raise ValueError('No readable public playlist was found.')
     videos, seen, skipped = [], set(), 0
     for entry in info.get('entries') or []:
-        if not entry or entry.get('availability') in {'private', 'premium_only', 'subscriber_only', 'needs_auth'} or _reject_live(entry):
+        if not entry or entry.get("availability") not in {None, "public", "unlisted", "unknown"} or _reject_live(entry):
             skipped += 1; continue
         identifier = str(entry.get('id') or '')
         if not re.fullmatch(r'[A-Za-z0-9_-]{11}', identifier) or identifier in seen:
@@ -143,12 +170,23 @@ def _reject_live(info, *, incomplete=False):
 
 
 class _QuietLogger:
-    def debug(self, message):
+    def debug(self, message, *args, **kwargs):
         pass
 
     info = debug
     warning = debug
     error = debug
+
+
+class _DownloadLogger(_QuietLogger):
+    def __init__(self):
+        self.only_protected_streams = False
+
+    def warning(self, message, *args, **kwargs):
+        # Retain only a diagnostic flag.
+        lower = str(message).lower()
+        if 'drm protected' in lower and 'only images' in lower:
+            self.only_protected_streams = True
 
 
 def download_youtube_video(
@@ -212,6 +250,7 @@ def download_youtube_video(
         check_cancel()
         report(stage="Preparing video…")
 
+    logger = _DownloadLogger()
     options = {
         "format": selector,
         "outtmpl": str(job_dir / "%(title).150B [%(id)s].%(ext)s"),
@@ -219,7 +258,7 @@ def download_youtube_video(
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        "logger": _QuietLogger(),
+        "logger": logger,
         "socket_timeout": 20,
         "retries": 3,
         "fragment_retries": 3,
@@ -258,7 +297,9 @@ def download_youtube_video(
             downloader.extract_info(url, download=True)
     except Exception as exc:
         check_cancel()
-        raise RuntimeError(f"YouTube download failed: {exc}") from exc
+        if logger.only_protected_streams:
+            raise RuntimeError(youtube_error_message('This video is DRM protected.')) from None
+        raise RuntimeError(youtube_error_message(exc)) from None
 
     check_cancel()
     if len(downloaded) != 1:
@@ -281,11 +322,11 @@ def download_youtube_video(
             raise RuntimeError("The downloaded video could not be added to your library.")
         if result.status != "duplicate":
             try:
-                shutil.move(str(source_metadata), str(youtube_metadata_path(result.destination)))
+                move_exclusive(source_metadata, youtube_metadata_path(result.destination))
             except Exception:
                 # Retain the complete attempt if its channel identity cannot move.
                 if result.destination != video and not video.exists():
-                    shutil.move(str(result.destination), str(video))
+                    move_exclusive(result.destination, video)
                 raise
     # Only remove an empty successful attempt directory. Failed/duplicate files remain available.
     try:

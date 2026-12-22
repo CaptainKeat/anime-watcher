@@ -291,6 +291,32 @@ class DownloadQueueUiTests(unittest.TestCase):
         self.assertNotIn('(',self.window.nav_buttons[4].text())
         self.assertEqual(progress.value(),1000)
 
+    def test_direct_retry_keeps_failed_attempt_and_checks_permission(self):
+        self.window.download_permission.setChecked(True)
+        first = self.direct()
+        job = next(iter(self.window.download_queue.jobs.values()))
+        first.signals.failed.emit("No video stream could be verified.")
+        retry = self.window._download_rows[job.id][3]
+        self.assertEqual((job.status, retry.text()), ("Failed", "Retry"))
+        self.window.download_permission.setChecked(False)
+        with patch("anime_watcher.qt_ui.QMessageBox.warning") as warning:
+            retry.click()
+            warning.assert_called_once()
+        self.assertEqual(job.status, "Failed")
+        self.window.download_permission.setChecked(True)
+        with patch.object(self.window, "_start_worker") as start:
+            retry.click()
+        second = start.call_args.args[0]
+        self.assertEqual(job.status, "Connecting")
+        self.assertNotEqual(first.args[1], second.args[1])
+        self.assertEqual(first.args[0], second.args[0])
+        self.window.download_queue.cancel(job.id)
+        self.assertTrue(second.function.keywords["cancel"].is_set())
+        self.assertFalse(first.function.keywords["cancel"].is_set())
+        second.signals.failed.emit("Cancelled")
+        self.window._save_download_snapshot()
+        self.assertNotIn(job.url, (self.window.data_root / "download-queue.json").read_text())
+
     def test_permission_survives_restart(self):
         self.window.download_permission.setChecked(True)
         self.window.close();self.window.deleteLater()

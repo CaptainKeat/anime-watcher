@@ -62,6 +62,21 @@ class PortableLibraryTests(unittest.TestCase):
             self.assertEqual(artwork_mime_type(saved),'image/png')
         finally: server.stop()
 
+    def test_portable_reload_preserves_preferences_but_excludes_device_credentials(self):
+        self.db.set_setting('subtitle_delays', {'1': 200})
+        self.db.set_setting('provider_password', 'fixture-value')
+        self.db.set_setting('provider_authorization', 'fixture-value')
+        sync_portable(self.db.path, self.root, self.record, 'Profile')
+        target = self.base / 'other-computer.db'
+        load_portable(self.root, 'default', target, self.base / 'other-art')
+        copied = LibraryDatabase(target)
+        try:
+            self.assertEqual(copied.setting('subtitle_delays'), {'1': 200})
+            self.assertIsNone(copied.setting('provider_password'))
+            self.assertIsNone(copied.setting('provider_authorization'))
+        finally:
+            copied.close()
+
     def test_stale_snapshot_refuses_to_overwrite_newer_device_progress(self):
         record=sync_portable(self.db.path,self.root,self.record,'Profile'); self.db.save_progress(self.row['id'],60000,120000)
         updated=sync_portable(self.db.path,self.root,record,'Profile')

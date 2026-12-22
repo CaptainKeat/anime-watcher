@@ -2,20 +2,8 @@
 
 ## Recommended installation
 
-### 1. Install FFmpeg
-
-FFmpeg generates timeline preview images without changing active playback.
-
-```powershell
-winget install Gyan.FFmpeg
-```
-
-Close and reopen your terminal after installation if you plan to run Anime Watcher from source.
-
-### 2. Download Anime Watcher
-
-1. Open the GitHub **Releases** page.
-2. Download `Anime-Watcher-v1.1.11-Windows.zip`.
+1. Open the [latest release](https://github.com/CaptainKeat/anime-watcher/releases/latest).
+2. Download the Windows ZIP under **Assets**. It includes FFmpeg and FFprobe.
 3. Right-click the ZIP and choose **Extract All**.
 4. Keep every extracted file together. The `_internal` folder is required.
 5. Run `Anime Watcher.exe`.

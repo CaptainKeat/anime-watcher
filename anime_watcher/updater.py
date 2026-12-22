@@ -16,6 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
+from . import UPDATE_CHANNEL, __version__
+
+
+def _require_stable_build() -> None:
+    if UPDATE_CHANNEL != "stable":
+        raise RuntimeError("Public updates are disabled for this edition.")
+
 
 GITHUB_RELEASE_API = "https://api.github.com/repos/CaptainKeat/anime-watcher/releases/latest"
 GITHUB_RELEASES_URL = "https://github.com/CaptainKeat/anime-watcher/releases"
@@ -69,6 +76,7 @@ def _open(request, timeout: int = 30):
 
 
 def fetch_latest_release(open_url: Callable = _open) -> ReleaseInfo:
+    _require_stable_build()
     request = urllib.request.Request(
         GITHUB_RELEASE_API,
         headers={
@@ -157,6 +165,10 @@ def stage_update(
     progress: Callable[[int, int], None] | None = None,
     open_url: Callable = _open,
 ) -> StagedUpdate:
+    _require_stable_build()
+    version_tuple(release.version)
+    if Path(release.asset.name).name != release.asset.name:
+        raise ValueError("Invalid update filename.")
     install_dir = install_dir.resolve()
     install_parent = install_dir.parent
     if not install_dir.is_dir() or not (install_dir / "Anime Watcher.exe").is_file():
@@ -168,6 +180,14 @@ def stage_update(
         probe.unlink(missing_ok=True)
     attempt = update_data_root() / release.version / f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
     attempt.mkdir(parents=True, exist_ok=False)
+    try:
+        return _prepare_attempt(release, install_dir, attempt, progress, open_url)
+    except Exception:
+        shutil.rmtree(attempt, ignore_errors=True)
+        raise
+
+
+def _prepare_attempt(release, install_dir, attempt, progress, open_url):
     partial = attempt / f"{release.asset.name}.part"
     archive_path = attempt / release.asset.name
     request = urllib.request.Request(
@@ -194,10 +214,17 @@ def stage_update(
         raise ValueError("The downloaded update did not match GitHub's SHA-256 digest.")
     partial.replace(archive_path)
     extracted = _extract_verified_archive(archive_path, attempt / "extracted")
-    candidate = install_parent / f"{install_dir.name}.update-{release.version}-{uuid.uuid4().hex[:8]}"
-    shutil.copytree(extracted, candidate)
-    if not (candidate / "Anime Watcher.exe").is_file():
-        raise ValueError("The staged update copy is incomplete.")
+    candidate = install_dir.parent / f"{install_dir.name}.update-{release.version}-{uuid.uuid4().hex[:8]}"
+    candidate.mkdir(exist_ok=False)
+    try:
+        shutil.copytree(extracted, candidate, dirs_exist_ok=True)
+        if not (candidate / "Anime Watcher.exe").is_file():
+            raise ValueError("The staged update copy is incomplete.")
+    except Exception:
+        shutil.rmtree(candidate, ignore_errors=True)
+        raise
+    # The retry path uses the staged copy directly. Keep the verified ZIP until restart.
+    shutil.rmtree(attempt / "extracted", ignore_errors=True)
     return StagedUpdate(release, archive_path, candidate, update_data_root() / "last-result.json")
 
 
@@ -213,6 +240,8 @@ def _helper_script() -> str:
 )
 $ErrorActionPreference = "Stop"
 $movedOld = $false
+$rolledBack = $false
+$launched = $false
 try {
     $targetParent = (Resolve-Path -LiteralPath (Split-Path -Parent $Target)).Path
     $payloadParent = (Resolve-Path -LiteralPath (Split-Path -Parent $Payload)).Path
@@ -241,19 +270,35 @@ try {
         if (-not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
             Move-Item -LiteralPath $Backup -Destination $Target
             $movedOld = $false
+            $rolledBack = $true
         }
         throw
     }
-    @{success=$true;version=$Version;backup=$Backup;installed_at=(Get-Date).ToString("o");reported=$false} |
-        ConvertTo-Json | Set-Content -LiteralPath $Receipt -Encoding UTF8
-    Start-Process -FilePath (Join-Path $Target "Anime Watcher.exe")
-} catch {
-    if ($movedOld -and -not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $Backup)) {
-        Move-Item -LiteralPath $Backup -Destination $Target
+    $replacement = Start-Process -FilePath (Join-Path $Target "Anime Watcher.exe") -PassThru
+    if ($replacement.WaitForExit(1500) -and $replacement.ExitCode -ne 0) {
+        throw "The updated application exited during startup with code $($replacement.ExitCode)."
     }
-    @{success=$false;version=$Version;error=$_.Exception.Message;reported=$false} |
+    $launched = $true
+    @{success=$true;version=$Version;target=$Target;backup=$Backup;attempt=$PSScriptRoot;installed_at=(Get-Date).ToString("o");reported=$false} |
         ConvertTo-Json | Set-Content -LiteralPath $Receipt -Encoding UTF8
-    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) -and
+} catch {
+    $failure = $_.Exception.Message
+    if ($movedOld -and -not $launched -and (Test-Path -LiteralPath $Backup)) {
+        try {
+            if ((Test-Path -LiteralPath $Target) -and -not (Test-Path -LiteralPath $Payload)) {
+                Move-Item -LiteralPath $Target -Destination $Payload
+            }
+            if (-not (Test-Path -LiteralPath $Target)) {
+                Move-Item -LiteralPath $Backup -Destination $Target
+                $rolledBack = $true
+            }
+        } catch { $failure += " Recovery failed. " + $_.Exception.Message }
+    }
+    try {
+        @{success=$false;version=$Version;error=$failure;rolled_back=$rolledBack;target=$Target;reported=$false} |
+            ConvertTo-Json | Set-Content -LiteralPath $Receipt -Encoding UTF8
+    } catch { Write-Warning "Unable to save update status." }
+    if (-not $launched -and (-not $movedOld -or $rolledBack) -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) -and
         (Test-Path -LiteralPath (Join-Path $Target "Anime Watcher.exe"))) {
         Start-Process -FilePath (Join-Path $Target "Anime Watcher.exe")
     }
@@ -288,6 +333,7 @@ def _start_update_helper(command: list[str], ready: Path, log: Path) -> subproce
 
 def launch_staged_update(staged: StagedUpdate, current_version: str) -> Path:
     global _update_helper_process
+    _require_stable_build()
     install_dir = application_install_dir()
     if staged.payload_root.parent.resolve() != install_dir.parent.resolve():
         raise ValueError("The staged update is not beside the current installation.")
@@ -315,12 +361,106 @@ def launch_staged_update(staged: StagedUpdate, current_version: str) -> Path:
 
 
 def read_update_receipt() -> dict | None:
+    if UPDATE_CHANNEL != "stable" or not getattr(sys, "frozen", False):
+        return None
     path = update_data_root() / "last-result.json"
     try:
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
-    return payload if isinstance(payload, dict) and not payload.get("reported") else None
+    if not isinstance(payload, dict) or payload.get("reported"):
+        return None
+    if "target" in payload:
+        if payload["target"] != str(application_install_dir()):
+            return None
+    else:
+        # Older installers identified a successful target only by its adjacent backup.
+        backup = payload.get("backup")
+        install = application_install_dir()
+        if (not isinstance(backup, str) or Path(backup).parent != install.parent
+                or not Path(backup).name.startswith(install.name + ".previous-")):
+            return None
+    if payload.get("success") and payload.get("version") != __version__:
+        return None
+    return payload
+
+
+def _ordinary_directory(folder: Path) -> bool:
+    return folder.is_dir() and not folder.is_symlink() and not getattr(folder.stat(), "st_file_attributes", 0) & 0x400
+
+
+def _rollback_fingerprint(folder: Path) -> str | None:
+    # Never rotate a manually named copy, a linked directory or a changed backup.
+    if not _ordinary_directory(folder) or {p.name for p in folder.iterdir()} != {"Anime Watcher.exe", "_internal"}:
+        return None
+    if not (folder / "Anime Watcher.exe").is_file() or not (folder / "_internal").is_dir():
+        return None
+    digest = hashlib.sha256()
+    for parent, dirs, files in os.walk(folder, onerror=_raise_walk_error):
+        dirs.sort()
+        for name in dirs + sorted(files):
+            item = Path(parent) / name
+            stat = item.lstat()
+            if item.is_symlink() or getattr(stat, "st_file_attributes", 0) & 0x400:
+                return None
+            digest.update(repr((item.relative_to(folder).parts, stat.st_size, stat.st_mtime_ns)).encode("utf-8"))
+            if item.is_file():
+                with item.open("rb") as source:
+                    digest.update(hashlib.file_digest(source, "sha256").digest())
+    return digest.hexdigest()
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def cleanup_confirmed_update(receipt: dict) -> None:
+    """Run off the UI thread only after the matching installed build starts."""
+    if (UPDATE_CHANNEL != "stable" or not receipt.get("success")
+            or receipt.get("version") != __version__ or not getattr(sys, "frozen", False)):
+        return
+    install = application_install_dir()
+    if receipt.get("target") != str(install):
+        return
+    root = update_data_root()
+    if not _ordinary_directory(root):
+        return
+    # In-process failures clean up immediately. Recover partial downloads left by a hard exit.
+    stale = time.time() - 7 * 86400
+    for version_dir in root.iterdir():
+        if not VERSION_PATTERN.fullmatch(version_dir.name) or not _ordinary_directory(version_dir):
+            continue
+        for directory in version_dir.iterdir():
+            if not re.fullmatch(r"\d+-[0-9a-f]{8}", directory.name) or not _ordinary_directory(directory):
+                continue
+            partial = directory / f"Anime-Watcher-v{version_dir.name}-Windows.zip.part"
+            if partial.is_file() and not partial.is_symlink() and partial.stat().st_mtime < stale:
+                partial.unlink(missing_ok=True)
+    attempt = Path(receipt.get("attempt") or "")
+    if (attempt.parent == root / __version__ and re.fullmatch(r"\d+-[0-9a-f]{8}", attempt.name)
+            and _ordinary_directory(attempt.parent) and _ordinary_directory(attempt)):
+        (attempt / f"Anime-Watcher-v{__version__}-Windows.zip").unlink(missing_ok=True)
+    backup = Path(receipt.get("backup") or "")
+    def eligible(path):
+        return (path.parent == install.parent and re.fullmatch(
+            re.escape(install.name) + r"\.previous-\d+\.\d+\.\d+-\d{8}-\d{6}", path.name))
+    if not eligible(backup):
+        return
+    fingerprint = _rollback_fingerprint(backup)
+    if not fingerprint:
+        return
+    record = root / ("rollback-" + hashlib.sha256(str(install).encode()).hexdigest()[:24] + ".json")
+    try:
+        previous = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    if isinstance(previous, dict) and isinstance(previous.get("backup"), str):
+        old = Path(previous["backup"])
+        if old != backup and eligible(old) and previous.get("fingerprint") and _rollback_fingerprint(old) == previous["fingerprint"]:
+            shutil.rmtree(old)
+    temp = record.with_suffix(".tmp")
+    temp.write_text(json.dumps(dict(backup=str(backup), fingerprint=fingerprint)), encoding="utf-8")
+    temp.replace(record)
 
 
 def mark_update_receipt_reported(payload: dict) -> None:

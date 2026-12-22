@@ -24,6 +24,7 @@ class AppUpdateUiTests(unittest.TestCase):
     def setUpClass(cls): cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.enterContext(patch("anime_watcher.qt_ui.UPDATE_CHANNEL", "stable"))
         self.temp = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {"APPDATA": self.temp.name}); self.env.start()
         self.patches = [patch.object(AnimeWatcherWindow, name) for name in
@@ -38,6 +39,21 @@ class AppUpdateUiTests(unittest.TestCase):
         self.tray.stop()
         for item in reversed(self.patches): item.stop()
         self.env.stop(); self.temp.cleanup()
+
+    def test_manual_edition_never_queries_or_installs_public_releases(self):
+        with patch("anime_watcher.qt_ui.UPDATE_CHANNEL", "manual"):
+            self.window.show_settings()
+            start = self.mocks[-1]
+            start.reset_mock()
+            self.window._auto_check_for_app_update()
+            self.window._check_for_app_update(manual=True)
+            self.window._app_update_check_ready(release(), True)
+            self.window._start_app_update_download()
+            self.assertIsNone(self.window.available_app_update)
+            self.assertTrue(self.window.check_update_button.isHidden())
+            self.assertTrue(self.window.install_update_button.isHidden())
+            self.assertTrue(self.window.app_update_auto_check.isHidden())
+            start.assert_not_called()
 
     def test_auto_discovery_exposes_blue_button_without_opening_settings(self):
         button = self.window.sidebar_update_button
@@ -183,7 +199,7 @@ class AppUpdateUiTests(unittest.TestCase):
 
     def test_install_success_and_rollback_receipts_do_not_open_dialogs(self):
         for success in (True, False):
-            receipt = dict(success=success, version="9.0.0", error="Fixture rollback")
+            receipt = dict(success=success, version="9.0.0", error="Fixture rollback", rolled_back=not success)
             with patch("anime_watcher.qt_ui.read_update_receipt", return_value=receipt), \
                     patch("anime_watcher.qt_ui.mark_update_receipt_reported") as reported, \
                     patch("anime_watcher.qt_ui.QMessageBox.information", side_effect=AssertionError("No receipt popup")), \

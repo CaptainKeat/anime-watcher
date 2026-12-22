@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton
+from PySide6.QtWidgets import QLabel, QProgressBar, QPushButton, QScrollArea
 from tests import test_download_artwork_ui as fixture_module
 
 
@@ -66,13 +66,57 @@ class EpisodeWatchProgressTests(unittest.TestCase):
         self.assertEqual(label.text(), '60% watched · 10:00 / 16:40')
         self.assertEqual(self.window.db.episode(sub['id'])['progress_ms'], 750000)
 
-    def test_return_from_playback_saves_final_position_before_rendering(self):
-        self.window.current_episode_id = self.episode['id']
-        self.window.known_duration_ms = 1500000
-        with patch.object(self.window.player, 'time', return_value=750000), patch.object(self.window.player, 'stop') as stop:
-            bar, label = self.show()
+    def click_player_back(self):
+        player = self.window.stack.currentWidget()
+        player.findChild(QPushButton, 'playerBack').click()
+
+    def test_player_back_returns_to_series_and_saves_final_position(self):
+        self.show()
+        episode_list = self.window.stack.currentWidget()
+        play = next(button for button in episode_list.findChildren(QPushButton) if 'Episode 01' in button.text())
+        with (
+            patch.object(self.window.player, 'play'),
+            patch.object(self.window, '_resume_when_ready'),
+            patch.object(self.window.player, 'time', return_value=750000),
+            patch.object(self.window.player, 'stop') as stop,
+        ):
+            play.click()
+            self.window.known_duration_ms = 1500000
+            self.click_player_back()
+        page = self.window.stack.currentWidget()
+        self.assertEqual(self.window.visible_series_id, self.series_id)
+        bar = page.findChild(QProgressBar, 'episodeWatchProgress')
+        label = page.findChild(QLabel, 'episodeWatchStatus')
         self.assertEqual(bar.value(), 500); self.assertIn('12:30 / 25:00', label.text())
         self.assertIsNone(self.window.current_episode_id); stop.assert_called_once()
+
+    def test_player_back_from_home_scrolls_to_current_season_after_next_episode(self):
+        self.window.db.set_series_library_type(self.series_id, 'TV Shows')
+        for number in range(2, 13):
+            path = Path(self.episode['path']).with_name(f'Example Show - S01E{number:02d} [Dub].mp4')
+            path.write_bytes(b'fixture')
+            last, _ = self.window.db.index_download(path, self.window.library_root)
+        path = self.window.library_root / 'Example Show' / 'Season 02' / 'Example Show - S02E01 [Dub].mp4'
+        path.parent.mkdir()
+        path.write_bytes(b'fixture')
+        second, _ = self.window.db.index_download(path, self.window.library_root)
+        self.window.db.save_progress(last['id'], 600000, 1500000)
+        self.window.show_home()
+        self.window.show()
+        home = self.window.stack.currentWidget()
+        resume = next(button for button in home.findChildren(QPushButton) if 'S01 • Episode 12' in button.text())
+        with patch.object(self.window.player, 'play'), patch.object(self.window, '_resume_when_ready'):
+            resume.click()
+            self.window._change_episode(1)
+            self.assertEqual(self.window.current_episode_id, second['id'])
+            self.click_player_back()
+        self.fixture.app.processEvents()
+        self.assertEqual(self.window.visible_series_id, self.series_id)
+        scroll = self.window.stack.currentWidget().findChild(QScrollArea, 'seriesEpisodes')
+        bar = next(bar for bar in scroll.findChildren(QProgressBar) if bar.property('season') == 2)
+        viewport = scroll.viewport()
+        self.assertGreater(scroll.verticalScrollBar().value(), 0)
+        self.assertTrue(viewport.rect().contains(bar.mapTo(viewport, bar.rect().center())))
 
     def test_progress_is_clamped_and_negative_values_do_not_fill_bar(self):
         self.window.db.save_progress(self.episode['id'], 1600000, 1500000)

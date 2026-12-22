@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -58,11 +60,11 @@ def parse_episode(path: str | Path) -> EpisodeInfo:
     if youtube:
         return EpisodeInfo(_clean_title(youtube[3]), int(youtube[1]), int(youtube[2]), language, source.suffix.lower())
     patterns = [
-        re.compile(r"^(?P<title>.+?)\s+S(?P<season>\d{1,2})\s*[-_. ]+\s*(?:E|EP)?(?P<episode>\d{1,3})\b", re.I),
-        re.compile(r"^(?P<title>.+?)\s+S(?P<season>\d{1,2})E(?P<episode>\d{1,3})\b", re.I),
-        re.compile(r"^(?P<title>.+?)\s+Season\s*(?P<season>\d{1,2})\s*[,._ -]*Episode\s*(?P<episode>\d{1,3})\b", re.I),
-        re.compile(r"^(?P<title>.+?)\s*[-, ]+\s*(?:EP|Episode)\s*(?P<episode>\d{1,3})\b", re.I),
-        re.compile(r"^(?P<title>.+?)\s+-\s+(?P<episode>\d{1,3})\b", re.I),
+        re.compile(r"^(?P<title>.+?)\s+S(?P<season>\d{1,3})\s*[-_. ]+\s*(?:E|EP)?(?P<episode>\d{1,4})\b", re.I),
+        re.compile(r"^(?P<title>.+?)\s+S(?P<season>\d{1,3})E(?P<episode>\d{1,4})\b", re.I),
+        re.compile(r"^(?P<title>.+?)\s+Season\s*(?P<season>\d{1,3})\s*[,._ -]*Episode\s*(?P<episode>\d{1,4})\b", re.I),
+        re.compile(r"^(?P<title>.+?)\s*[-, ]+\s*(?:EP|Episode)\s*(?P<episode>\d{1,4})\b", re.I),
+        re.compile(r"^(?P<title>.+?)\s+-\s+(?P<episode>\d{1,4})\b", re.I),
     ]
     match = next((pattern.search(cleaned) for pattern in patterns if pattern.search(cleaned)), None)
     if match:
@@ -72,7 +74,7 @@ def parse_episode(path: str | Path) -> EpisodeInfo:
     else:
         title = _clean_title(source.parent.name if source.parent.name.lower().startswith("season ") else cleaned)
         season_match = re.search(r"Season\s*(\d+)", str(source.parent), re.I)
-        episode_match = re.search(r"(?:EP|Episode|E)\s*(\d{1,3})", cleaned, re.I)
+        episode_match = re.search(r"(?:EP|Episode|E)\s*(\d{1,4})(?!\d)", cleaned, re.I)
         season = int(season_match.group(1)) if season_match else 1
         episode = int(episode_match.group(1)) if episode_match else 0
 
@@ -123,15 +125,55 @@ def matching_subtitle_files(video_path: str | Path) -> list[Path]:
     )
 
 
+def _publish_exclusive(source: Path, target: Path) -> None:
+    """Make the final name visible atomically, without replacing a competing file."""
+    if os.name == "nt":
+        # Unlike shutil.move, Windows rename never falls back to an overwriting copy.
+        os.rename(source, target)
+    else:
+        os.link(source, target)
+        source.unlink()
+
+
+def move_exclusive(source: Path, target: Path) -> None:
+    """Move a file to an unused name, retaining the input until a cross-drive copy verifies."""
+    try:
+        _publish_exclusive(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".aw-copy-") as scratch:
+        staged = Path(scratch) / "payload.part"
+        shutil.copy2(source, staged)
+        if not _same_file(source, staged):
+            raise OSError("The copy did not match the source. The original file was retained.")
+        _publish_exclusive(staged, target)
+    source.unlink()
+
+
 def _move_matching_subtitles(source: Path, destination: Path, subtitles: list[Path]) -> None:
-    for subtitle in subtitles:
-        tail = subtitle.name[len(source.stem):]
-        target = destination.with_name(destination.stem + tail)
-        index = 2
-        while target.exists():
-            target = destination.with_name(f"{destination.stem}.{index}{subtitle.suffix.casefold()}")
-            index += 1
-        shutil.move(str(subtitle), str(target))
+    moved = []
+    try:
+        for subtitle in subtitles:
+            tail = subtitle.name[len(source.stem):]
+            target = destination.with_name(destination.stem + tail)
+            index = 2
+            while True:
+                try:
+                    move_exclusive(subtitle, target)
+                except FileExistsError:
+                    target = destination.with_name(f"{destination.stem}.{index}{tail}")
+                    index += 1
+                else:
+                    moved.append((subtitle, target))
+                    break
+    except OSError:
+        for original, target in reversed(moved):
+            move_exclusive(target, original)
+        move_exclusive(destination, source)
+        raise
 
 
 def organize_file(path: str | Path, library_root: str | Path, dry_run: bool = False,
@@ -145,18 +187,26 @@ def organize_file(path: str | Path, library_root: str | Path, dry_run: bool = Fa
             return MoveResult(source, destination, "unchanged")
     except FileNotFoundError:
         pass
-    if destination.exists():
-        if _same_file(source, destination):
+    stem, suffix, index = destination.stem, destination.suffix, 2
+    if not dry_run:
+        subtitles = matching_subtitle_files(source)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        if destination.is_file() and _same_file(source, destination):
             return MoveResult(source, destination, "duplicate", "Identical destination already exists")
-        stem, suffix, index = destination.stem, destination.suffix, 2
-        while destination.exists():
-            destination = destination.with_name(f"{stem} ({index}){suffix}")
-            index += 1
-    if dry_run:
-        return MoveResult(source, destination, "planned")
-    subtitles = matching_subtitle_files(source)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(source), str(destination))
+        if not destination.exists() and not any(
+            destination.with_name(destination.name + sidecar).exists()
+            for sidecar in (".source.json", ".youtube.json")
+        ):
+            if dry_run:
+                return MoveResult(source, destination, "planned")
+            try:
+                move_exclusive(source, destination)
+                break
+            except FileExistsError:
+                pass  # Another importer claimed this path since the existence check.
+        destination = destination.with_name(f"{stem} ({index}){suffix}")
+        index += 1
     _move_matching_subtitles(source, destination, subtitles)
     return MoveResult(source, destination, "moved")
 

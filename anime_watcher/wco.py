@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import math
 import re
+import tempfile
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 
 from .downloader import EpisodeResult
 from .media_quality import probe_video_size, quality_label
-from .organizer import organize_file, safe_component
+from .organizer import move_exclusive, organize_file, safe_component
 
 
 def title_key(title: str) -> str:
@@ -137,7 +138,7 @@ def import_wco_video(path: str | Path, library_root: str | Path, title: str,
     source = Path(path)
     if not episode.number or not episode.number.isdigit():
         raise ValueError("This special episode needs a whole-number library slot before import.")
-    season, number = int(episode.season or 1), int(episode.number)
+    season, number = int(1 if episode.season is None else episode.season), int(episode.number)
     if not 0 <= season <= 999 or not 0 <= number <= 9999:
         raise ValueError("The episode slot is outside the supported range.")
     width, height = probe_video_size(source)
@@ -158,10 +159,13 @@ def import_wco_video(path: str | Path, library_root: str | Path, title: str,
                     "season": season, "episode": number, "language": episode.language,
                     "width": width, "height": height}
         try:
-            result.destination.with_name(result.destination.name + ".source.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            sidecar = result.destination.with_name(result.destination.name + ".source.json")
+            with tempfile.TemporaryDirectory(dir=sidecar.parent, prefix=".aw-info-") as scratch:
+                staged = Path(scratch) / "metadata.part"
+                staged.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+                move_exclusive(staged, sidecar)
         except OSError:
-            import shutil
             source.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(result.destination), str(source))
+            move_exclusive(result.destination, source)
             raise
     return result

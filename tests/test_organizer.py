@@ -1,12 +1,62 @@
+import errno
 from pathlib import Path
 import shutil
+import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
-from anime_watcher.organizer import destination_for, organize_file, parse_episode
+from anime_watcher.organizer import _publish_exclusive, destination_for, move_exclusive, organize_file, parse_episode
 
 
 class OrganizerTests(unittest.TestCase):
+    def test_four_digit_episode_is_not_truncated_in_fallback(self):
+        self.assertEqual(parse_episode("S01E1002.mp4").episode, 1002)
+        self.assertEqual(parse_episode("Show Episode 9999.mp4").episode, 9999)
+        self.assertEqual(parse_episode("S01E10002.mp4").episode, 0)
+
+    def test_cross_drive_copy_verified_before_publication_and_kept_on_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root/"incoming.mp4", root/"target.mp4"
+            source.write_bytes(b"new video")
+            def cross_drive(src, dst):
+                if src == source:
+                    raise OSError(errno.EXDEV, "different drives")
+                _publish_exclusive(src, dst)
+            with patch("anime_watcher.organizer._publish_exclusive", cross_drive):
+                with patch("anime_watcher.organizer.shutil.copy2", side_effect=lambda src, dst: dst.write_bytes(b"bad video")), \
+                        self.assertRaisesRegex(OSError, "did not match"):
+                    move_exclusive(source, target)
+                self.assertFalse(target.exists())
+                self.assertEqual(source.read_bytes(), b"new video")
+                target.write_bytes(b"prior version")
+                with self.assertRaises(FileExistsError):
+                    move_exclusive(source, target)
+                self.assertEqual(target.read_bytes(), b"prior version")
+                self.assertEqual(source.read_bytes(), b"new video")
+                target = root/"unique.mp4"
+                move_exclusive(source, target)
+                self.assertEqual(target.read_bytes(), b"new video")
+                self.assertFalse(source.exists())
+
+    def test_existing_sidecars_and_subtitles_are_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/"Show - 01.mp4"
+            source.write_bytes(b"video")
+            source.with_suffix(".en.srt").write_text("new subtitles")
+            target = destination_for(source, root/"library")
+            target.parent.mkdir(parents=True)
+            metadata = Path(str(target) + ".source.json")
+            metadata.write_text("retained metadata")
+            captions = target.with_name(target.stem + " (2).en.srt")
+            captions.write_text("retained subtitles")
+            result = organize_file(source, root/"library")
+            self.assertEqual(metadata.read_text(), "retained metadata")
+            self.assertEqual(captions.read_text(), "retained subtitles")
+            self.assertEqual(result.destination.with_suffix(".2.en.srt").read_text(), "new subtitles")
+
     def test_parses_animeheaven_season_filename(self):
         info = parse_episode("[AH2] From Old Country Bumpkin to Master Swordsman S2 - 06 (1080p)v0.mkv.mp4")
         self.assertEqual(info.title, "From Old Country Bumpkin to Master Swordsman")

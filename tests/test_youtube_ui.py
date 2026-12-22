@@ -113,6 +113,43 @@ class YouTubeUiTests(unittest.TestCase):
         self.assertEqual(worker.function.keywords["season"], 2)
         self.assertEqual(worker.function.keywords["episode"], 10)
 
+    def test_unavailable_playlist_releases_preview_button_without_starting_any_downloads(self):
+        self.window.youtube_playlist.setText('https://youtube.com/playlist?list=PLabcdefghijk')
+        with patch.object(self.window, '_start_worker') as start, patch('yt_dlp.YoutubeDL') as provider, \
+                patch('anime_watcher.qt_ui.PlaylistReviewDialog') as review:
+            reader = provider.return_value.__enter__.return_value
+            reader.extract_info.side_effect = RuntimeError('Unavailable. Diagnostic: fixture-provider-details')
+            self.window.playlist_button.click()
+            self.assertFalse(self.window.playlist_button.isEnabled())
+            start.call_args.args[0].run()
+        review.assert_not_called()
+        self.assertTrue(self.window.playlist_button.isEnabled())
+        self.assertIsNone(self.window.playlist_request)
+        self.assertIn('public YouTube playlist', self.window.youtube_message)
+        self.assertNotIn('fixture-provider-details', self.window.youtube_message)
+        self.assertFalse(self.window.download_queue.jobs)
+
+    def test_unavailable_video_releases_slot_for_catalog_episode_and_keeps_history_clean(self):
+        from anime_watcher.downloader import EpisodeResult
+
+        self.window.download_queue.limit = 1
+        worker = self.start_download()
+        job = next(iter(self.window.download_queue.jobs.values()))
+        self.assertEqual(job.url, 'https://www.youtube.com/watch?v=BaW_jenozKc')
+        episode = EpisodeResult('Episode 1', 'https://www.wco.tv/episode-1', True, 1, '1', 'Dub')
+        with patch.object(self.window, '_start_wco_job') as start:
+            catalog = self.window._download_wco_episode('Show', episode)
+            self.assertEqual(catalog.status, 'Queued')
+            worker.signals.failed.emit('Unavailable. Diagnostic: fixture-provider-details')
+        self.assertEqual(job.status, 'Failed')
+        self.assertIn('public YouTube video', job.detail)
+        self.assertEqual(catalog.status, 'Connecting')
+        self.assertIs(start.call_args.args[0], catalog)
+        self.assertEqual(start.call_args.args[1], episode)
+        self.window._save_download_snapshot()
+        history = (self.window.data_root / 'download-queue.json').read_text(encoding='utf-8')
+        self.assertNotIn('fixture-provider-details', history)
+
     def add_video(self, video_id):
         self.window.youtube_url.setText(f"https://youtu.be/{video_id}")
         self.window.youtube_rights.setChecked(True)
@@ -209,10 +246,31 @@ class YouTubeUiTests(unittest.TestCase):
             target = self.window.library_root / 'Selected Series' / 'Season 01' / 'YouTube - S01E01 - First video.mp4'
             target.parent.mkdir(parents=True); target.write_bytes(b'video fixture')
             worker.signals.done.emit(SimpleNamespace(status='moved', destination=target))
-            snapshot = start.call_args.args[0].function.keywords['library_series']
+            queued = start.call_args.args[0]
+            with patch("anime_watcher.qt_ui.download_youtube_video") as transfer:
+                queued.function(*queued.args)
+                snapshot = transfer.call_args.kwargs["library_series"]
         self.assertEqual(first.status, 'Completed'); self.assertEqual(second.status, 'Connecting')
         self.assertEqual(snapshot[0]['title'], 'Selected Series')
         self.assertEqual(snapshot[0]['episodes'][0]['episode'], 1)
+
+    def test_youtube_metadata_io_is_deferred_and_scoped_to_selected_series(self):
+        for name in ("Selected Series", "Unrelated"):
+            video = self.window.library_root / name / 'Season 01' / 'YouTube - S01E01 - First.mp4'
+            video.parent.mkdir(parents=True)
+            video.write_bytes(b"fixture")
+            self.window.db.index_download(video, self.window.library_root, library_type="YouTube")
+        self.window.youtube_series.setEditText("Selected Series")
+        self.window.youtube_episode.setValue(2)
+        with patch("anime_watcher.youtube_library.read_youtube_metadata", return_value={}) as read, \
+                patch.object(self.window, "_start_worker") as start, \
+                patch("anime_watcher.qt_ui.download_youtube_video") as transfer:
+            self.add_video('BaW_jenozKc')
+            worker = start.call_args.args[0]
+            read.assert_not_called()
+            worker.function(*worker.args)
+            self.assertEqual([s["title"] for s in transfer.call_args.kwargs["library_series"]], ["Selected Series"])
+            self.assertEqual(read.call_count, 1)
 
     def test_queued_video_uses_original_profile_after_switch(self):
         from anime_watcher.database import LibraryDatabase

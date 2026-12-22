@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+## 1.1.33 — 2026-12-22
+
+- Preserve the last good resume position on playback errors. Back exits fullscreen and returns to the current episode. Short clips, autoplay, and episode switches now keep the player and watch history consistent.
+- Keep profile connections separate. AniList completion uses the linked show's known episode total.
+- Preview library folder changes, save per-folder return points, and preserve committed renames if a refresh fails. Portable sync checks for later progress before closing.
+- Keep four-digit episode numbers, season-zero specials, and alternate language versions in the correct series. Improve title matching and retain artwork when poster downloads fail.
+- Verify direct downloads before importing, avoid filename collisions between concurrent transfers, and move YouTube metadata reads off the UI thread.
+- Validate the packaged channel and embedded source. Remove temporary update data and rotate unchanged, updater-managed backups after a confirmed restart.
+
+## 1.1.32 — 2026-10-12
+
+- Replace desktop scrollbars with slim, rounded thumbs, subtle tracks, and hover/drag feedback throughout the app. Remove the square arrow buttons; keep wheel, keyboard, page clicks, and dragging. Larger handheld controls use a wider scrollbar target.
+
+## 1.1.31 — 2026-10-12
+
+- Redesign **Files** with series grouping, compact filename rows, readable episode/version/format details, selected-row highlighting, and an **Actions** menu for Move, Fix details, and Delete. Keep existing move previews and deletion confirmation.
+- Add expandable library-tab and version filters plus optional full paths. Show visible file/series counts and explain when selected files are hidden by filters; selections stay available for bulk moves until cleared.
+- Update bulk selection once per batch so selecting a large file list avoids repeated selection-summary work. Preserve existing media files, identities, versions, and watch progress.
+
+## 1.1.30 — 2026-10-12
+
+- Redesign **Find videos** with separate **Catalog**, **YouTube**, and **Direct link** views, clearer navigation, rounded search/result cards, and readable episode rows with quality badges. Remember the last source view for each profile.
+- Put source connection options, simultaneous-download settings, and YouTube destination overrides behind expandable controls. Keep permission, the main search/download actions, and queue feedback easy to reach.
+- Selecting a direct-media search result opens the Direct link view. Keep existing Sub/Dub and season selection, quality checks, bulk queueing, and Catalog/YouTube download feedback without leaving Find videos.
+
+## 1.1.29 — 2026-10-11
+
+- Tuck Library sorting, watch status, version, verified quality, release year, favorites, quality checks, and drive status behind a **Filters** button. Start collapsed; applied filters remain active and appear as a count on the button.
+- Move **Library tab** into the single-episode and bulk **Move episodes** dialogs. Keep the destination and episode slots unchanged to change only the category, preserving files and watch progress. Keep existing destination categories by default and preserve multiple source seasons unless explicitly changed.
+
+## 1.1.28 — 2026-10-11
+
+- Add **Movies** and **TV Shows** Library tabs on desktop and Phone access. Choose a tab when importing or change **Library tab** on an existing item's details page; files, versions, and watch progress stay attached.
+- Extend **Grab details and thumbnail** and automatic first-import details to movie posters/descriptions/years from Wikipedia and TV information from TVmaze, with source links. Keep anime lookups separate; movie remakes can be selected by including their release year.
+- Display movies with **Play movie** controls and keep movie/TV items out of AniList syncing and anime release schedules. Ignore late metadata from a previous category after an item is moved.
+
+## 1.1.27 — 2026-10-11
+
+- Start series descriptions collapsed, with **Show description / Hide description** controls for Anime and YouTube series. Display expanded descriptions in a compact scrollable panel so long summaries leave the episode list visible.
+- Strengthen release privacy checks to reject runtime/cache folders, database sidecar files, exported credentials, and encrypted Windows data. Keep library data and diagnostic caches out of public source and Windows release packages.
+
 ## 1.1.24 — 2026-10-10
 
 - Fix missing YouTube thumbnails in Phone access. Recognize JPEG, PNG, and WebP artwork by its contents, including existing `.img` cache files, and serve the actual image content type. Keep artwork behind phone pairing and reject unsupported or missing files.

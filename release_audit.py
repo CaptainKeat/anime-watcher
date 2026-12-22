@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import dis
 import json
 import marshal
 import os
@@ -23,15 +24,41 @@ BANNED_NAMES = {
     ".env", "cookies.txt", "crash.log", "download-queue.json", "profiles.json",
 }
 BANNED_PARTS = {".venv", "build", "downloads", "posters", "previews", "release", "vendor"}
+RUNTIME_PARTS = {'.test-tmp', '.metadata-test', '.pytest_cache', '__pycache__',
+                 '.anime-watcher-state', '.anime-watcher-downloads', 'animewatcher',
+                 'backups', 'cache', 'caches', '.cache', 'cookies', 'posters', 'previews', 'downloads'}
 EMAIL_PATTERN = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 USER_PATH_PATTERN = re.compile(r"(?i)\b[A-Z]:[\\/]Users[\\/][^\\/\s`\"']+")
 SECRET_PATTERNS = {
+    "encrypted Windows credential": re.compile(r'\bAQAAANCMnd8BFdERjHoAwE/[A-Za-z0-9+/=]{40,}'),
     "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "Google API key": re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
     "OpenAI-style key": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
     "private key": re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----"),
 }
+
+
+def _private_file(name: str) -> bool:
+    name = name.casefold()
+    return (Path(name).suffix in BANNED_SUFFIXES or name in BANNED_NAMES or
+            name.startswith('.env.') or
+            any(name.endswith(extension + sidecar) for extension in ('.db', '.sqlite', '.sqlite3')
+                for sidecar in ('-wal', '-shm', '-journal')))
+
+
+def _cookie_export(label: str, text: str, suffix: str) -> list[str]:
+    if suffix == '.txt' and text.lstrip('\ufeff').startswith(('# Netscape HTTP Cookie File', '# HTTP Cookie File')):
+        return [f'{label}: browser cookie export']
+    if suffix != '.json': return []
+    try: value = json.loads(text)
+    except ValueError: return []
+    def contains_cookies(value):
+        if isinstance(value, dict):
+            if {'domain', 'name', 'value'} <= value.keys() and value.get('value'): return True
+            return any(contains_cookies(item) for item in value.values())
+        return isinstance(value, list) and any(contains_cookies(item) for item in value)
+    return [f'{label}: browser cookie export'] if contains_cookies(value) else []
 
 
 def _identity_values() -> set[str]:
@@ -87,9 +114,9 @@ def audit_source(root: Path = PROJECT_ROOT) -> dict:
         relative = path.relative_to(root)
         parts = {part.casefold() for part in relative.parts}
         suffix = path.suffix.casefold()
-        if parts & BANNED_PARTS:
+        if parts & (BANNED_PARTS | RUNTIME_PARTS):
             findings.append(f"{relative}: release-excluded directory is tracked")
-        if suffix in BANNED_SUFFIXES or path.name.casefold() in BANNED_NAMES:
+        if _private_file(path.name):
             findings.append(f"{relative}: private/runtime/media file type is not release-safe")
         if path.is_file() and suffix in TEXT_SUFFIXES and "third_party" not in parts:
             scanned_text += 1
@@ -99,6 +126,7 @@ def audit_source(root: Path = PROJECT_ROOT) -> dict:
                 findings.append(f"{relative}: expected UTF-8 text could not be audited")
                 continue
             findings.extend(_scan_text(str(relative), text, identities))
+            findings.extend(_cookie_export(str(relative), text, suffix))
     return {
         "kind": "source",
         "status": "clean" if not findings else "failed",
@@ -117,6 +145,17 @@ def _code_strings(code: types.CodeType):
             yield from _code_strings(value)
 
 
+def _release_identity(code):
+    """Inspect constant assignments in packaged Python without executing the archive."""
+    values = {}
+    previous = None
+    for instruction in dis.get_instructions(code):
+        if instruction.opname == "STORE_NAME" and instruction.argval in ("UPDATE_CHANNEL", "__version__"):
+            values[instruction.argval] = (previous.argval if previous and previous.opname == "LOAD_CONST" else None)
+        previous = instruction
+    return values
+
+
 def _audit_embedded_app(executable: Path, identities: set[str]) -> tuple[list[str], int]:
     try:
         from PyInstaller.archive.readers import CArchiveReader
@@ -132,11 +171,23 @@ def _audit_embedded_app(executable: Path, identities: set[str]) -> tuple[list[st
     modules += 1
     pyz = archive.open_embedded_archive("PYZ.pyz")
     names = sorted(name for name in pyz.toc if name == "anime_watcher" or name.startswith("anime_watcher."))
+    if "anime_watcher" not in names:
+        return ["Missing application version information"], modules
+    identity = _release_identity(pyz.extract("anime_watcher"))
+    source = PROJECT_ROOT / "anime_watcher" / "__init__.py"
+    expected = _release_identity(compile(source.read_bytes(), str(source), "exec", dont_inherit=True))
+    if identity.get("UPDATE_CHANNEL") != "stable" or identity != expected:
+        findings.append("Embedded release channel or version does not match the stable source.")
+    if compile((PROJECT_ROOT / "app.py").read_bytes(), app_code.co_filename, "exec", dont_inherit=True) != app_code:
+        findings.append("Packaged application launcher differs from release source.")
     if "anime_watcher.updater" not in names:
         findings.append(f"{executable.name}: anime_watcher.updater is not embedded")
     for name in names:
         code = pyz.extract(name)
         if isinstance(code, types.CodeType):
+            module = source if name == "anime_watcher" else PROJECT_ROOT.joinpath(*name.split(".")).with_suffix(".py")
+            if not module.is_file() or compile(module.read_bytes(), code.co_filename, "exec", dont_inherit=True) != code:
+                findings.append(f"Embedded module {name} differs from release source.")
             findings.extend(_scan_text(f"embedded {name}", "\n".join(_code_strings(code)), identities))
             modules += 1
     return findings, modules
@@ -152,11 +203,16 @@ def audit_archive(archive_path: Path) -> dict:
             if pure.is_absolute() or ".." in pure.parts or not pure.parts or pure.parts[0] != "Anime Watcher":
                 findings.append(f"archive entry {item.filename!r}: unsafe or incorrect root")
             is_certifi_ca_bundle = item.filename == "Anime Watcher/_internal/certifi/cacert.pem"
-            if (
-                pure.suffix.casefold() in BANNED_SUFFIXES
-                and not is_certifi_ca_bundle
-            ) or pure.name.casefold() in BANNED_NAMES:
+            if _private_file(pure.name) and not is_certifi_ca_bundle:
                 findings.append(f"archive entry {item.filename!r}: private/runtime/media file type")
+            if {part.casefold() for part in pure.parts} & RUNTIME_PARTS:
+                findings.append(f'archive entry {item.filename!r}: runtime/cache directory')
+            if not item.is_dir() and pure.suffix.casefold() in {'.txt', '.json'} and item.file_size <= 2 * 1024 * 1024:
+                text = archive.read(item).decode('utf-8-sig', errors='replace')
+                findings.extend(_cookie_export(f'archive entry {item.filename}', text, pure.suffix.casefold()))
+                # Scan encrypted blobs even when a credential file is renamed.
+                if SECRET_PATTERNS['encrypted Windows credential'].search(text):
+                    findings.append(f'archive entry {item.filename}: encrypted Windows credential')
             # Qt high-DPI asset names use an at-sign before 2x and resemble email
             # addresses, so archive paths receive identity/secret/path checks only.
             # App-owned code and strings still receive the full email scan below.

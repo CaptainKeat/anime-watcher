@@ -86,10 +86,12 @@ if ($AssSmoke.ExitCode -ne 0) {
 # merely checking the process is insufficient. Verify the dialog title too.
 $PreviousQtPlatform = $env:QT_QPA_PLATFORM
 $PreviousAppData = $env:APPDATA
+$PreviousLocalAppData = $env:LOCALAPPDATA
 $SmokeProcess = $null
 try {
   $env:QT_QPA_PLATFORM = "offscreen"
   $env:APPDATA = Join-Path $env:TEMP "AnimeWatcherBuildSmoke-$PID"
+  $env:LOCALAPPDATA = $env:APPDATA
   $SmokeProcess = Start-Process -FilePath $Executable -WindowStyle Hidden -PassThru
   Start-Sleep -Seconds 4
   $SmokeProcess.Refresh()
@@ -106,6 +108,7 @@ try {
   }
   $env:QT_QPA_PLATFORM = $PreviousQtPlatform
   $env:APPDATA = $PreviousAppData
+  $env:LOCALAPPDATA = $PreviousLocalAppData
 }
 
 Write-Host "Built and smoke-tested: $Executable"

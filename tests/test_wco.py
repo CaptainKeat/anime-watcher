@@ -1,15 +1,39 @@
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from anime_watcher.database import LibraryDatabase
 from anime_watcher.downloader import EpisodeResult, extract_catalog_results, extract_episode_results, wco_search_request
 from anime_watcher.wco import batch_episodes, best_quality, downloadable_media, import_wco_video, library_status, library_title, playable_media, single_stream_media
 
 
 class WcoTests(unittest.TestCase):
+    def test_long_series_and_season_zero_survive_index_refresh_and_batch_skip(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(LibraryDatabase(Path(tmp)/"db.sqlite")) as db, \
+                patch("anime_watcher.wco.probe_video_size", return_value=(1280,720)):
+            library = Path(tmp)/"library"
+            slots = [(0, 3), (1, 100), (1, 1000), (1, 1001), (999, 9999)]
+            episodes = []
+            for s, n in slots:
+                item = EpisodeResult(f"S{s}E{n}", f"https://www.wco.tv/s{s}-e{n}", True, s, str(n), "Dub")
+                episodes.append(item)
+                video = Path(tmp)/"fixture.mp4"
+                video.write_text(item.title)
+                result = import_wco_video(video, library, "Show", item)
+                row, _ = db.index_download(result.destination, library)
+                self.assertEqual((row["season"], row["episode"]), (s,n))
+                sidecar = json.loads(Path(str(result.destination) + ".source.json").read_text())
+                self.assertEqual((sidecar["season"], sidecar["episode"]), (s,n))
+            db.scan_library(library)
+            rows = db.all_episodes()
+            self.assertCountEqual([(row["season"], row["episode"]) for row in rows], slots)
+            self.assertEqual(batch_episodes(episodes, rows, skip_existing=True)[0], [])
+            self.assertTrue(all(library_status(ep, rows) == "In library" for ep in episodes))
+
     def test_batch_skips_same_version_only_and_sorts_numeric_slots(self):
         with tempfile.TemporaryDirectory() as tmp:
             present=Path(tmp)/'ep.mp4';present.write_bytes(b'video')

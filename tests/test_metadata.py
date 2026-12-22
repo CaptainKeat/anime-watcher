@@ -3,10 +3,12 @@ import json
 import urllib.parse
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from anime_watcher.metadata import _download_poster, _fetch_jikan, _fetch_kitsu, _select_best_candidate, _title_match_score
+from anime_watcher.database import LibraryDatabase
+from anime_watcher.metadata import _download_poster, _fetch_jikan, _fetch_kitsu, _select_best_candidate, _title_match_score, fetch_metadata
 
 
 class PosterResponse(io.BytesIO):
@@ -109,6 +111,104 @@ class MetadataTitleMatchingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", return_value=PosterResponse()):
             result = Path(_download_poster("https://cdn.myanimelist.net/images/poster.jpg", directory, "ok"))
             self.assertEqual(result.read_bytes(), b"image")
+
+
+class KitsuMetadataTests(unittest.TestCase):
+    title = "Even the Student Council Has Its Holes!"
+    poster_url = "https://kitsu-production-media.s3.us-west-002.backblazeb2.com/anime/49877/poster_image/cover.png?signature=test"
+    synopsis = "Ume joins the student council to improve his academic standing."
+
+    def kitsu_response(self):
+        return PosterResponse(json.dumps({"data": [{"id": "49877", "attributes": {
+            "canonicalTitle": "Seitokai ni mo Ana wa Aru!",
+            "titles": {"en": self.title},
+            "posterImage": {"original": self.poster_url},
+            "synopsis": self.synopsis, "startDate": "2026-10-04", "episodeCount": 12,
+        }}]}).encode())
+
+    def test_exact_title_fetches_and_caches_kitsu_bucket_artwork(self):
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", side_effect=[
+            PosterResponse(b'{"data":[]}'),
+            self.kitsu_response(),
+            PosterResponse(b"poster data", url=self.poster_url, content_type="image/png"),
+        ]) as request:
+            result = fetch_metadata(self.title, directory)
+            self.assertEqual((result["id"], result["title"], result["year"]), (49877, self.title, 2026))
+            self.assertEqual(result["synopsis"], self.synopsis)
+            self.assertEqual(Path(result["poster_path"]).read_bytes(), b"poster data")
+            self.assertEqual(request.call_args.args[0].full_url, self.poster_url)
+
+    def test_other_backblaze_bucket_and_host_lookalike_are_blocked(self):
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen") as request:
+            for host in ("other-bucket.s3.us-west-002.backblazeb2.com",
+                         "kitsu-production-media.s3.us-west-002.backblazeb2.com.example.org"):
+                with self.subTest(host=host), self.assertRaisesRegex(ValueError, "unsupported poster"):
+                    _download_poster(f"https://{host}/poster.png", directory, "blocked")
+            request.assert_not_called()
+
+    def test_poster_failure_saves_details_without_removing_existing_artwork(self):
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", side_effect=[
+            PosterResponse(b'{"data":[]}'),
+            self.kitsu_response(),
+            TimeoutError("poster timed out"),
+        ]):
+            root = Path(directory)
+            episode = root / "videos" / self.title / "Season 01" / "S01E01.mp4"
+            episode.parent.mkdir(parents=True)
+            episode.touch()
+            existing_poster = root / "existing-poster.png"
+            existing_poster.write_bytes(b"existing artwork")
+            with closing(LibraryDatabase(root / "library.db")) as db:
+                episode_row, _ = db.index_download(episode, root / "videos")
+                series_id = episode_row["series_id"]
+                db.update_metadata(series_id, self.title, "", str(existing_poster), 49877)
+                result = fetch_metadata(self.title, root / "posters")
+                self.assertEqual(result["poster_path"], "")
+                db.update_metadata(series_id, result["title"], result["synopsis"], result["poster_path"],
+                                   result["id"], result["year"])
+                row = db.get_series(series_id)
+                self.assertEqual((row["synopsis"], row["release_year"]), (self.synopsis, 2026))
+                self.assertEqual(row["poster_path"], str(existing_poster))
+                self.assertFalse(list((root / "posters").glob("*.download")))
+
+
+class AnimeEditionMatchingTests(unittest.TestCase):
+    title = "Saga of Tanya the Evil"
+    main = {"id": "11794", "attributes": {
+        "canonicalTitle": "Youjo Senki", "titles": {"en": title}, "startDate": "2017-01-06",
+        "synopsis": "Main television series synopsis.",
+    }}
+    shorts = {"id": "13215", "attributes": {
+        "canonicalTitle": "Youjo Shenki", "titles": {"en": title + " Shorts"},
+        "abbreviatedTitles": [title, "Youjo Senki Specials"], "synopsis": "Shorts synopsis.",
+    }}
+    sequel = {"id": "44778", "attributes": {
+        "canonicalTitle": "Youjo Senki II", "titles": {"en": title + " II"},
+        "abbreviatedTitles": [title + " Season 2"], "startDate": "2026-07-08",
+    }}
+
+    def test_main_series_beats_shared_alias_and_sequel(self):
+        response = PosterResponse(json.dumps({"data": [self.shorts, self.sequel, self.main]}).encode())
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", return_value=response):
+            result = _fetch_kitsu(self.title, directory)
+        self.assertEqual((result["id"], result["title"], result["year"]), (11794, self.title, 2017))
+        self.assertEqual(result["synopsis"], self.main["attributes"]["synopsis"])
+
+    def test_explicit_shorts_query_can_still_select_the_shorts(self):
+        response = PosterResponse(json.dumps({"data": [self.main, self.shorts]}).encode())
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", return_value=response):
+            result = _fetch_kitsu(self.title + " Shorts", directory)
+        self.assertEqual((result["id"], result["title"]), (13215, self.title + " Shorts"))
+
+    def test_provider_with_only_shorts_cannot_preempt_main_series_from_fallback(self):
+        jikan = {"data": [{"mal_id": 34748, "title": "Youjo Shenki",
+                           "titles": [{"type": "English", "title": self.title + " Shorts"},
+                                      {"type": "Synonym", "title": self.title}]}]}
+        kitsu = {"data": [self.main]}
+        responses = [PosterResponse(json.dumps(payload).encode()) for payload in (jikan, kitsu)]
+        with tempfile.TemporaryDirectory() as directory, patch("urllib.request.urlopen", side_effect=responses):
+            result = fetch_metadata(self.title, directory)
+        self.assertEqual((result["id"], result["title"]), (11794, self.title))
 
 
 if __name__ == "__main__":

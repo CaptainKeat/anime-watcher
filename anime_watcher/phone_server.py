@@ -25,6 +25,7 @@ from .media_chapters import find_ffprobe
 from .preview import find_ffmpeg
 from .subtitles import find_sidecar_subtitles
 from .ui_common import resource_path, artwork_mime_type
+from .watch_progress import playback_complete
 
 
 class PhoneError(ValueError):
@@ -191,7 +192,7 @@ class PhoneServer:
     def catalog(self):
         with self.db() as db:
             series = [dict(row) for row in db.execute('''SELECT s.id,COALESCE(s.display_title,s.title) title,
-                s.synopsis,s.release_year year,s.library_type,COUNT(DISTINCT e.season*10000+e.episode) episode_count
+                s.synopsis,s.release_year year,s.library_type,s.metadata_provider,s.metadata_url,COUNT(DISTINCT e.season*10000+e.episode) episode_count
                 FROM series s JOIN episodes e ON e.series_id=s.id GROUP BY s.id ORDER BY title COLLATE NOCASE''')]
         return series
 
@@ -347,7 +348,7 @@ class PhoneServer:
             raise PhoneError('Invalid playback position.')
         progress = min(round(position * 1000), round(record['duration'] * 1000))
         duration = round(record['duration'] * 1000)
-        completed = int(progress / duration >= .9 or duration - progress < 120000)
+        completed = int(playback_complete(progress, duration))
         with self.db() as db:
             db.execute("UPDATE episodes SET progress_ms=?,duration_ms=?,completed=?,last_watched=datetime('now','localtime') WHERE id=?",
                        (progress, duration, completed, record['episode']))

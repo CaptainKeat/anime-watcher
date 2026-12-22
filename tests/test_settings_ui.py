@@ -11,6 +11,7 @@ class SettingsUiTests(unittest.TestCase):
     def setUpClass(cls): phone_fixture.PhoneAccessUiTests.setUpClass()
 
     def setUp(self):
+        self.enterContext(patch("anime_watcher.qt_ui.UPDATE_CHANNEL", "stable"))
         self.fixture = phone_fixture.PhoneAccessUiTests(); self.fixture.setUp()
         self.window = self.fixture.window; self.window.show_settings()
 

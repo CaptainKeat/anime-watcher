@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .media_language import probe_embedded_language
+from .watch_progress import playback_complete
 from .organizer import DOWNLOAD_STAGING_DIRECTORY, VIDEO_EXTENSIONS, parse_episode, scan_video_files
 
+LIBRARY_TYPES = ("Anime", "YouTube", "Movies", "TV Shows")
 
 class LibraryDatabase:
     def __init__(self, path: str | Path):
@@ -75,11 +77,14 @@ class LibraryDatabase:
         additions = {
             "anilist_id": "INTEGER",
             "anilist_title": "TEXT",
+            "anilist_episodes": "INTEGER",
             "next_airing_episode": "INTEGER",
             "next_airing_at": "INTEGER",
             "release_status": "TEXT",
             "release_year": "INTEGER",
             "metadata_year_checked": "INTEGER NOT NULL DEFAULT 0",
+            "metadata_provider": "TEXT",
+            "metadata_url": "TEXT",
             "library_type": "TEXT NOT NULL DEFAULT 'Anime'",
             "favorite": "INTEGER NOT NULL DEFAULT 0",
             "watch_state": "TEXT NOT NULL DEFAULT 'Automatic'",
@@ -174,7 +179,17 @@ class LibraryDatabase:
         return entries, detected
 
     def scan_library(self, root: str | Path, *, prepared=None) -> dict[str, int]:
-        entries, detected = prepared if prepared is not None else self.prepare_library_scan(root)
+        if prepared is None:
+            prepared = self.prepare_library_scan(root, strict=True)
+        # A folder switch owns the outer transaction, including the root setting.
+        if self.connection.in_transaction:
+            return self._apply_library_scan(root, *prepared)
+        with self.connection:
+            return self._apply_library_scan(root, *prepared)
+
+    def _apply_library_scan(self, root, entries, detected):
+        if not Path(root).is_dir():
+            raise FileNotFoundError("The library folder is unavailable. Reconnect the drive and try again.")
         seen: set[str] = set()
         for path, info, title, language in entries:
             if not path.is_file():
@@ -244,13 +259,14 @@ class LibraryDatabase:
                     (group_language, *unknown_ids),
                 )
                 detected += len(unknown_ids)
-        self.connection.commit()
+        if not Path(root).is_dir():
+            raise FileNotFoundError("Drive disconnected during refresh. The previous library was retained.")
         return {"files": len(seen), "removed": removed, "language_updates": detected}
 
     @staticmethod
     def _validate_library_type(library_type: str) -> None:
-        if library_type not in {"Anime", "YouTube"}:
-            raise ValueError("Choose Anime or YouTube for the library tab.")
+        if library_type not in LIBRARY_TYPES:
+            raise ValueError("Choose Anime, YouTube, Movies, or TV Shows for the library tab.")
 
     def set_series_library_type(self, series_id: int, library_type: str) -> None:
         """Change a series's tab without moving files or replacing history."""
@@ -375,8 +391,8 @@ class LibraryDatabase:
             else:
                 self.connection.execute(
                     """UPDATE series SET title=?,display_title=?,synopsis=NULL,poster_path=NULL,
-                       metadata_id=NULL,metadata_updated=NULL,release_year=NULL,metadata_year_checked=0,anilist_id=NULL,anilist_title=NULL,
-                       next_airing_episode=NULL,next_airing_at=NULL,release_status=NULL WHERE id=?""",
+                       metadata_id=NULL,metadata_updated=NULL,metadata_provider=NULL,metadata_url=NULL,release_year=NULL,metadata_year_checked=0,anilist_id=NULL,anilist_title=NULL,
+                       anilist_episodes=NULL,next_airing_episode=NULL,next_airing_at=NULL,release_status=NULL WHERE id=?""",
                     (title, title, series_id),
                 )
             for episode_id, path in episode_paths.items():
@@ -433,7 +449,7 @@ class LibraryDatabase:
         self.set_setting("series_language_preferences", preferences)
 
     def save_progress(self, episode_id: int, progress_ms: int, duration_ms: int) -> None:
-        completed = int(duration_ms > 0 and (progress_ms / duration_ms >= 0.90 or duration_ms - progress_ms < 120000))
+        completed = int(playback_complete(progress_ms, duration_ms))
         self.connection.execute(
             """UPDATE episodes SET progress_ms=?,duration_ms=?,completed=?,
                last_watched=datetime('now','localtime') WHERE id=?""",
@@ -452,24 +468,29 @@ class LibraryDatabase:
     def series_for_title(self, title: str):
         return self.connection.execute("SELECT * FROM series WHERE title=? COLLATE NOCASE OR display_title=? COLLATE NOCASE ORDER BY CASE WHEN title=? COLLATE NOCASE THEN 0 ELSE 1 END LIMIT 1", (title, title, title)).fetchone()
 
-    def update_metadata(self, series_id: int, display_title: str, synopsis: str, poster_path: str, metadata_id: int, year=None) -> None:
+    def update_metadata(self, series_id: int, display_title: str, synopsis: str, poster_path: str, metadata_id: int, year=None, *, provider=None, source_url=None) -> None:
         year = int(str(year)) if re.fullmatch(r"\d{4}", str(year)) and 1900 <= int(year) <= 2199 else None
         self.connection.execute(
-            """UPDATE series SET display_title=?,synopsis=?,poster_path=?,metadata_id=?,release_year=?,metadata_year_checked=1,
+            """UPDATE series SET display_title=?,synopsis=?,poster_path=COALESCE(NULLIF(?,''),poster_path),metadata_id=?,release_year=?,metadata_provider=?,metadata_url=?,metadata_year_checked=1,
                metadata_updated=datetime('now','localtime') WHERE id=?""",
-            (display_title, synopsis, poster_path, metadata_id, year, series_id),
+            (display_title, synopsis, poster_path, metadata_id, year, provider, source_url, series_id),
         )
         self.connection.commit()
+
+    @staticmethod
+    def _anilist_total(media: Mapping[str, Any]) -> int | None:
+        count = media.get("episodes")
+        return count if type(count) is int and count > 0 else None
 
     def link_anilist(self, series_id: int, media: Mapping[str, Any]) -> None:
         titles = media.get("title") if isinstance(media.get("title"), Mapping) else {}
         title = str(titles.get("english") or titles.get("romaji") or titles.get("native") or "").strip()
         next_airing = media.get("nextAiringEpisode") if isinstance(media.get("nextAiringEpisode"), Mapping) else {}
         self.connection.execute(
-            """UPDATE series SET anilist_id=?,anilist_title=?,release_status=?,
+            """UPDATE series SET anilist_id=?,anilist_title=?,release_status=?,anilist_episodes=?,
                next_airing_episode=?,next_airing_at=? WHERE id=?""",
             (
-                int(media["id"]), title, str(media.get("status") or ""),
+                int(media["id"]), title, str(media.get("status") or ""), self._anilist_total(media),
                 next_airing.get("episode"), next_airing.get("airingAt"), series_id,
             ),
         )
@@ -477,12 +498,12 @@ class LibraryDatabase:
 
     def linked_series(self) -> list[sqlite3.Row]:
         return self.connection.execute(
-            "SELECT * FROM series WHERE anilist_id IS NOT NULL ORDER BY COALESCE(display_title,title) COLLATE NOCASE"
+            "SELECT * FROM series WHERE anilist_id IS NOT NULL AND library_type='Anime' ORDER BY COALESCE(display_title,title) COLLATE NOCASE"
         ).fetchall()
 
     def update_release_schedule(self, media: Mapping[str, Any]) -> tuple[sqlite3.Row | None, bool]:
         media_id = int(media.get("id") or 0)
-        current = self.connection.execute("SELECT * FROM series WHERE anilist_id=?", (media_id,)).fetchone()
+        current = self.connection.execute("SELECT * FROM series WHERE anilist_id=? AND library_type='Anime'", (media_id,)).fetchone()
         if not current:
             return None, False
         next_airing = media.get("nextAiringEpisode") if isinstance(media.get("nextAiringEpisode"), Mapping) else {}
@@ -492,9 +513,9 @@ class LibraryDatabase:
             current["next_airing_episode"] != episode or current["next_airing_at"] != airing_at
         )
         self.connection.execute(
-            """UPDATE series SET release_status=?,next_airing_episode=?,next_airing_at=?
+            """UPDATE series SET release_status=?,next_airing_episode=?,next_airing_at=?,anilist_episodes=?
                WHERE id=?""",
-            (str(media.get("status") or ""), episode, airing_at, current["id"]),
+            (str(media.get("status") or ""), episode, airing_at, self._anilist_total(media), current["id"]),
         )
         self.connection.commit()
         return self.get_series(int(current["id"])), changed
